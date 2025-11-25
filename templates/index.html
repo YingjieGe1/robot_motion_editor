@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Robot Motion Editor - XSimple</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: sans-serif; background-color: #2d2d2d; }
+        * { user-select: none; } 
+
+        /* SIDEBAR */
+        #sidebar {
+            position: absolute; top: 10px; left: 10px; 
+            background: rgba(255,255,255,0.95); padding: 15px;
+            border-radius: 8px; width: 300px; max-height: 60vh; overflow-y: auto;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+            z-index: 100;
+            display: flex; flex-direction: column; gap: 10px;
+            user-select: text;
+        }
+        .section-label {
+            font-weight: bold; font-size: 12px; color: #666; text-transform: uppercase; 
+            margin-top: 10px; border-bottom: 1px solid #ddd;
+        }
+
+        /* BOTTOM EDITOR */
+        #curveEditor {
+            position: absolute; bottom: 0; left: 0; width: 100%; height: 40vh;
+            background: #fff; border-top: 2px solid #444; z-index: 100;
+            display: none;
+            padding: 0; 
+        }
+
+        canvas#nativeCurveCanvas {
+            width: 100%; height: 100%;
+            display: block;
+            cursor: crosshair;
+        }
+
+        /* OVERLAYS */
+        #editorControls {
+            position: absolute; top: 10px; left: 10px; right: 10px;
+            display: flex; justify-content: space-between; pointer-events: none;
+        }
+        .control-box { pointer-events: auto; background: rgba(255,255,255,0.8); padding: 5px 10px; border-radius: 4px; border: 1px solid #ccc; }
+
+        /* BOTTOM SLIDER */
+        #timelineWrapper {
+            position: absolute; bottom: 5px; left: 10px; right: 10px; height: 30px;
+            display: flex; align-items: center; gap: 10px;
+            z-index: 102; background: rgba(255,255,255,0.8);
+            padding: 0 10px; border-radius: 15px;
+        }
+        input[type=range] { flex: 1; cursor: pointer; }
+
+        /* FORM ELEMENTS */
+        input[type=text] { width: 100%; box-sizing: border-box; padding: 6px; margin-bottom:5px;}
+        button { 
+            padding: 8px; width: 100%; cursor: pointer;
+            background-color: #007bff; color: white; border: none; border-radius: 4px; 
+            font-weight: bold; transition: background 0.2s;
+        }
+        button:hover { background-color: #0056b3; }
+        button.success { background-color: #28a745; }
+        button.warning { background-color: #ffc107; color: #000; }
+
+        #jointListContainer {
+            max-height: 300px; overflow-y: auto; border: 1px solid #ccc; background: #f9f9f9;
+        }
+        .joint-item { padding: 6px; cursor: pointer; font-size: 12px; border-bottom: 1px solid #eee; }
+        .joint-item.active { background: #007bff; color: white; }
+        .joint-item.special { background: #eef; font-weight: 500; }
+    </style>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/examples/jsm/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+                "urdf-loader": "https://unpkg.com/urdf-loader@0.12.1/src/URDFLoader.js"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <div id="sidebar">
+        <h3 style="margin:0; text-align:center;">XSimple Editor</h3>
+        <div class="control-group">
+            <input type="text" id="urdfName" placeholder="robot.urdf (in static/)">
+            <button id="loadUrdfBtn">1. Load Robot</button>
+        </div>
+        <div class="control-group">
+            <input type="file" id="npzInput" accept=".npz">
+            <small id="statusMsg" style="color:#666;">No motion loaded</small>
+        </div>
+        <button class="warning" id="smoothBtn" style="margin-bottom:5px;">Smooth Current Curve</button>
+        
+        <!-- Instructions for Keyboard -->
+        <div style="font-size:10px; color:#666; background:#eee; padding:5px; margin-bottom:5px;">
+            <b>Keys:</b> &larr;/&rarr; Frame (step) | &uarr;/&darr; Value (hold)
+        </div>
+
+        <div style="font-weight:bold; margin-top:5px;">Channels:</div>
+        <div id="jointListContainer"></div>
+        
+        <button id="saveBtn" class="success" style="margin-top:10px;">Download Motion NPZ</button>
+    </div>
+
+    <div id="curveEditor">
+        <div id="editorControls">
+            <div class="control-box">
+                <span style="font-weight:bold; color:#007bff" id="activeJointName">None</span>
+            </div>
+            <div class="control-box">
+                Frame: <span id="frameDisplay">0</span> | Value: <span id="valDisplay">0.00</span>
+            </div>
+        </div>
+        <div id="timelineWrapper">
+            <span style="font-size:12px; font-weight:bold;">Play/Scrub:</span>
+            <input type="range" id="timelineSlider" min="0" max="100" value="0">
+        </div>
+        <canvas id="nativeCurveCanvas"></canvas>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+        import URDFLoader from 'urdf-loader';
+
+        // =========================================================
+        //  EDITOR LOGIC & CANVAS
+        // =========================================================
+        const canvas = document.getElementById('nativeCurveCanvas');
+        const ctx = canvas.getContext('2d');
+        let editorWidth, editorHeight;
+        
+        let isDragging = false;
+        let dragIndex = -1;
+        let hoverIndex = -1;
+        
+        const PAD_TOP = 40;
+        const PAD_BOTTOM = 50;
+        const PAD_LEFT = 10;
+        const PAD_RIGHT = 10;
+
+        function resizeEditor() {
+            const parent = document.getElementById('curveEditor');
+            if(parent.style.display === 'none') return;
+            editorWidth = parent.clientWidth;
+            editorHeight = parent.clientHeight;
+            const dpr = window.devicePixelRatio || 1;
+            canvas.width = editorWidth * dpr;
+            canvas.height = editorHeight * dpr;
+            ctx.scale(dpr, dpr);
+            canvas.style.width = editorWidth + 'px';
+            canvas.style.height = editorHeight + 'px';
+            drawCurve();
+        }
+        window.addEventListener('resize', resizeEditor);
+
+        // Unified Data API
+        function getChannelValue(f) {
+            if(!motionData) return 0;
+            if(f < 0 || f >= motionData.num_frames) return 0;
+            if(activeType === 'joint') return motionData.joint_pos[f][activeIndex];
+            if(activeType === 'pos') return motionData.base_pos_w[f][activeIndex];
+            if(activeType === 'rot') {
+                const qRaw = motionData.base_quat_w[f];
+                const q = new THREE.Quaternion(qRaw[1], qRaw[2], qRaw[3], qRaw[0]);
+                const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
+                return [e.x, e.y, e.z][activeIndex];
+            }
+            return 0;
+        }
+
+        function setChannelValue(f, val) {
+            if(!motionData) return;
+            if(activeType === 'joint') {
+                motionData.joint_pos[f][activeIndex] = val;
+            } else if(activeType === 'pos') {
+                motionData.base_pos_w[f][activeIndex] = val;
+            } else if(activeType === 'rot') {
+                const qRaw = motionData.base_quat_w[f];
+                const q = new THREE.Quaternion(qRaw[1], qRaw[2], qRaw[3], qRaw[0]);
+                const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
+                if(activeIndex === 0) e.x = val;
+                if(activeIndex === 1) e.y = val;
+                if(activeIndex === 2) e.z = val;
+                q.setFromEuler(e);
+                motionData.base_quat_w[f] = [q.w, q.x, q.y, q.z];
+            }
+        }
+
+        function drawCurve() {
+            if(!motionData || activeIndex === -1) return;
+            ctx.clearRect(0, 0, editorWidth, editorHeight);
+            
+            const count = motionData.num_frames;
+            const vals = []; 
+            for(let i=0; i<count; i++) vals.push(getChannelValue(i)); // Slow but safe generic access
+            
+            // Scale
+            let minVal = -3.15, maxVal = 3.15;
+            if(activeType === 'pos') { minVal = -1.0; maxVal = 1.0; }
+            const dataMin = Math.min(...vals);
+            const dataMax = Math.max(...vals);
+            if(dataMin < minVal) minVal = dataMin - 0.1;
+            if(dataMax > maxVal) maxVal = dataMax + 0.1;
+
+            const valRange = maxVal - minVal;
+            const drawH = editorHeight - PAD_TOP - PAD_BOTTOM;
+            const drawW = editorWidth - PAD_LEFT - PAD_RIGHT;
+            const stepX = drawW / (count - 1);
+            const getX = (i) => PAD_LEFT + i * stepX;
+            const getY = (v) => PAD_TOP + drawH - ((v - minVal) / valRange * drawH);
+
+            // Grid
+            const yZero = getY(0);
+            ctx.beginPath(); ctx.strokeStyle = "#ddd"; ctx.lineWidth = 1;
+            if(yZero > PAD_TOP && yZero < (editorHeight - PAD_BOTTOM)) {
+                ctx.moveTo(PAD_LEFT, yZero); ctx.lineTo(editorWidth - PAD_RIGHT, yZero); ctx.stroke();
+            }
+
+            // Curve
+            ctx.beginPath(); ctx.strokeStyle = "#007bff"; ctx.lineWidth = 2;
+            ctx.moveTo(getX(0), getY(vals[0]));
+            for(let i=1; i<count; i++) ctx.lineTo(getX(i), getY(vals[i]));
+            ctx.stroke();
+
+            // Marker (Current Frame)
+            const xCurrent = getX(currentFrame);
+            ctx.beginPath(); ctx.strokeStyle = "rgba(0,0,0,0.5)"; ctx.setLineDash([5, 5]);
+            ctx.moveTo(xCurrent, PAD_TOP); ctx.lineTo(xCurrent, editorHeight - PAD_BOTTOM);
+            ctx.stroke(); ctx.setLineDash([]);
+
+            // Points
+            for(let i=0; i<count; i++) {
+                const cx = getX(i); const cy = getY(vals[i]);
+                ctx.beginPath();
+                if(i === currentFrame || i === hoverIndex) {
+                    ctx.fillStyle = (i===currentFrame) ? "#ff0000" : "#ffcc00"; // Highlight current frame distinctly
+                    ctx.arc(cx, cy, 5, 0, Math.PI*2); 
+                } else {
+                    ctx.fillStyle = "#007bff"; ctx.arc(cx, cy, 2.5, 0, Math.PI*2); 
+                }
+                ctx.fill();
+            }
+            canvas.scaleInfo = { minVal, valRange, drawH, stepX, getX, getY };
+        }
+
+        // --- MOUSE STUFF ---
+        function getMousePos(e) {
+            const rect = canvas.getBoundingClientRect();
+            return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+        }
+        canvas.addEventListener('mousedown', (e) => {
+            if(!motionData) return;
+            const m = getMousePos(e);
+            const info = canvas.scaleInfo;
+            const estIndex = Math.round((m.x - PAD_LEFT) / info.stepX);
+            
+            if(estIndex >= 0 && estIndex < motionData.num_frames) {
+                const val = getChannelValue(estIndex);
+                const py = info.getY(val);
+                // Allow clicking anywhere in column to jump to frame, but only circle to drag
+                update3DRobot(estIndex);
+                dragIndex = estIndex;
+                if(Math.abs(m.y - py) < 30) { isDragging = true; }
+                drawCurve();
+            }
+        });
+        canvas.addEventListener('mousemove', (e) => {
+            if(!motionData) return;
+            const m = getMousePos(e);
+            const info = canvas.scaleInfo;
+            
+            if(isDragging && dragIndex !== -1) {
+                let newVal = ((PAD_TOP + info.drawH - m.y) / info.drawH) * info.valRange + info.minVal;
+                setChannelValue(dragIndex, newVal);
+                document.getElementById('valDisplay').innerText = newVal.toFixed(3);
+                update3DRobot(dragIndex);
+                drawCurve();
+                return;
+            }
+
+            const estIndex = Math.round((m.x - PAD_LEFT) / info.stepX);
+            if(estIndex >= 0 && estIndex < motionData.num_frames) {
+                const val = getChannelValue(estIndex);
+                const py = info.getY(val);
+                if(Math.abs(m.y - py) < 30) {
+                    hoverIndex = estIndex; canvas.style.cursor = 'pointer';
+                    document.getElementById('valDisplay').innerText = val.toFixed(3);
+                } else {
+                    hoverIndex = -1; canvas.style.cursor = 'default';
+                }
+            }
+            drawCurve(); 
+        });
+        canvas.addEventListener('mouseup', () => { isDragging = false; dragIndex = -1; drawCurve(); });
+        canvas.addEventListener('mouseleave', () => { isDragging = false; dragIndex = -1; drawCurve(); });
+
+        // =========================================================
+        //  3D SCENE & APP STATE
+        // =========================================================
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x2d2d2d);
+        scene.add(new THREE.GridHelper(50, 50).rotateX(Math.PI/2));
+        scene.add(new THREE.AxesHelper(2));
+
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.01, 1000);
+        camera.position.set(3, -3, 3);
+        camera.up.set(0, 0, 1);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        scene.add(new THREE.DirectionalLight(0xffffff, 1.5).translateZ(10));
+        scene.add(new THREE.AmbientLight(0x606060));
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true; 
+
+        let robot = null;
+        let motionData = null;
+        let currentFrame = 0;
+        let activeIndex = -1; 
+        let activeType = 'joint'; 
+        const jointsMap = {};
+
+        // =========================================================
+        //  KEYBOARD CONTROLS (NEW)
+        // =========================================================
+        const keyStates = { up: false, down: false };
+
+        window.addEventListener('keydown', (e) => {
+            if(!motionData) return;
+
+            // 1. LEFT / RIGHT (Single Step)
+            // "!e.repeat" ensures holding the key doesn't trigger rapid fire.
+            if (e.key === 'ArrowLeft') {
+                if(!e.repeat) {
+                    let f = currentFrame - 1;
+                    if (f < 0) f = 0;
+                    update3DRobot(f);
+                    drawCurve();
+                }
+                e.preventDefault();
+            }
+            if (e.key === 'ArrowRight') {
+                if(!e.repeat) {
+                    let f = currentFrame + 1;
+                    if (f >= motionData.num_frames) f = motionData.num_frames - 1;
+                    update3DRobot(f);
+                    drawCurve();
+                }
+                e.preventDefault();
+            }
+
+            // 2. UP / DOWN (State tracking for Continuous Loop)
+            if (e.key === 'ArrowUp') { keyStates.up = true; e.preventDefault(); }
+            if (e.key === 'ArrowDown') { keyStates.down = true; e.preventDefault(); }
+        });
+
+        window.addEventListener('keyup', (e) => {
+            if (e.key === 'ArrowUp') keyStates.up = false;
+            if (e.key === 'ArrowDown') keyStates.down = false;
+        });
+
+        // =========================================================
+        //  MAIN LOOP
+        // =========================================================
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+            renderer.render(scene, camera);
+
+            // CONTINUOUS EDITING (Up/Down Holding)
+            if (motionData && activeIndex !== -1) {
+                let changed = false;
+                // Step size depends on what we are editing
+                const step = (activeType === 'pos') ? 0.002 : 0.01; // Meters vs Radians
+                
+                if(keyStates.up) {
+                    let v = getChannelValue(currentFrame);
+                    setChannelValue(currentFrame, v + step);
+                    changed = true;
+                }
+                if(keyStates.down) {
+                    let v = getChannelValue(currentFrame);
+                    setChannelValue(currentFrame, v - step);
+                    changed = true;
+                }
+
+                if(changed) {
+                    // Update UI text
+                    const vInit = getChannelValue(currentFrame);
+                    document.getElementById('valDisplay').innerText = vInit.toFixed(3);
+                    
+                    update3DRobot(currentFrame);
+                    drawCurve(); // Re-render UI immediately
+                }
+            }
+        }
+        animate();
+
+        // =========================================================
+        //  UI HANDLERS
+        // =========================================================
+        const slider = document.getElementById('timelineSlider');
+        slider.addEventListener('input', (e) => {
+            update3DRobot(parseInt(e.target.value));
+            drawCurve();
+        });
+
+        document.getElementById('loadUrdfBtn').addEventListener('click', () => {
+            const name = document.getElementById('urdfName').value.trim();
+            if(!name) return alert("Enter filename");
+            new URDFLoader().load(`/static/${name}`, r => {
+                if(robot) scene.remove(robot);
+                robot = r; scene.add(robot);
+                for(let k in robot.joints) jointsMap[k] = robot.joints[k];
+                document.getElementById('loadUrdfBtn').innerText = "Loaded!";
+            });
+        });
+
+        document.getElementById('npzInput').addEventListener('change', async (e) => {
+            if(!robot) return alert("Load robot first!");
+            const fd = new FormData(); fd.append('file', e.target.files[0]);
+            try {
+                const res = await fetch('/upload_motion', { method:'POST', body:fd });
+                const data = await res.json();
+                if(data.error) throw new Error(data.error);
+                
+                motionData = data;
+                document.getElementById('statusMsg').innerText = `${data.num_frames} frames`;
+                document.getElementById('curveEditor').style.display = 'block';
+                
+                slider.max = data.num_frames - 1;
+                slider.value = 0;
+
+                // Populate Sidebar
+                const list = document.getElementById('jointListContainer');
+                list.innerHTML = '';
+                const addHeader = (t) => { const d=document.createElement('div'); d.className='section-label'; d.innerText=t; list.appendChild(d); };
+                const addItem = (n, t, i, s=false) => {
+                    const div = document.createElement('div'); div.className = 'joint-item' + (s?' special':''); div.innerText = n;
+                    div.onclick = () => selectChannel(t, i, n, div);
+                    list.appendChild(div);
+                };
+
+                addHeader("Base Position");
+                addItem("Base X",'pos',0,true); addItem("Base Y",'pos',1,true); addItem("Base Z",'pos',2,true);
+                addHeader("Base Rotation");
+                addItem("Roll",'rot',0,true); addItem("Pitch",'rot',1,true); addItem("Yaw",'rot',2,true);
+                addHeader("Joints");
+                data.joint_names.forEach((n, i) => addItem(n, 'joint', i));
+
+                // Default Select
+                if(data.joint_names.length) selectChannel('joint', 0, data.joint_names[0], list.querySelectorAll('.joint-item')[6]);
+                
+                update3DRobot(0);
+                setTimeout(resizeEditor, 50);
+
+            } catch(err) { alert(err.message); }
+        });
+
+        function selectChannel(type, idx, name, el) {
+            document.querySelectorAll('.joint-item').forEach(x => x.classList.remove('active'));
+            el.classList.add('active');
+            document.getElementById('activeJointName').innerText = name;
+            activeType = type; activeIndex = idx;
+            drawCurve();
+        }
+
+        document.getElementById('smoothBtn').addEventListener('click', () => {
+            if(!motionData || activeIndex === -1) return;
+            const count = motionData.num_frames;
+            const raw = []; for(let i=0; i<count; i++) raw.push(getChannelValue(i));
+            const smoothed = [];
+            for(let i=0; i<count; i++) {
+                let sum=0, c=0;
+                for(let j=i-2; j<=i+2; j++) { if(j>=0 && j<count){ sum+=raw[j]; c++; } }
+                smoothed.push(sum/c);
+            }
+            for(let i=0; i<count; i++) setChannelValue(i, smoothed[i]);
+            drawCurve(); update3DRobot(currentFrame);
+        });
+
+        function update3DRobot(f) {
+            if(!robot || !motionData) return;
+            currentFrame = f;
+            document.getElementById('frameDisplay').innerText = f;
+            slider.value = f;
+
+            if(motionData.base_pos_w) {
+                const p = motionData.base_pos_w[f];
+                robot.position.set(p[0], p[1], p[2]);
+            }
+            if(motionData.base_quat_w) {
+                const q = motionData.base_quat_w[f];
+                robot.quaternion.set(q[1], q[2], q[3], q[0]);
+            }
+            const val = motionData.joint_pos[f];
+            motionData.joint_names.forEach((n, i) => {
+                if(jointsMap[n]) jointsMap[n].setJointValue(val[i]);
+            });
+        }
+
+        document.getElementById('saveBtn').addEventListener('click', async () => {
+            if(!motionData) return alert("No data");
+            const btn = document.getElementById('saveBtn'); btn.innerText="Saving..."; btn.disabled=true;
+            try {
+                const res = await fetch('/save_motion', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(motionData) });
+                if(!res.ok) throw new Error("Err");
+                const blob = await res.blob();
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a'); a.href=url; a.download="edited.npz"; document.body.appendChild(a); a.click(); a.remove();
+            } catch(e) { alert(e); } finally { btn.innerText="Download Motion NPZ"; btn.disabled=false; }
+        });
+        window.addEventListener('resize', () => { renderer.setSize(window.innerWidth,window.innerHeight); camera.aspect=window.innerWidth/window.innerHeight; camera.updateProjectionMatrix(); resizeEditor(); });
+    </script>
+</body>
+</html>

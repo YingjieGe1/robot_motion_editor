@@ -36,7 +36,8 @@ def upload_motion():
             'base_pos_w': data['base_pos_w'].tolist(),
             'base_quat_w': data['base_quat_w'].tolist(), 
             
-            'num_frames': len(data['joint_pos'])
+            'num_frames': len(data['joint_pos']),
+            'framerate': float(data['framerate']) if 'framerate' in data else 30.0
         }
         
         return jsonify(response_data)
@@ -71,6 +72,9 @@ def save_motion():
              
         if 'base_quat_w' in data and data['base_quat_w']:
              output_dict['base_quat_w'] = np.array(data['base_quat_w'], dtype=np.float64)
+
+        if 'framerate' in data:
+            output_dict['framerate'] = np.array(data['framerate'], dtype=np.float64)
 
         # 3. Write to an in-memory buffer (like a virtual file)
         memory_file = io.BytesIO()

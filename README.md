@@ -1,6 +1,6 @@
 # Robot Motion Editor
 
-**Robot Motion Editor** is a web-based tool developed by **XSimple** for visualizing, editing, and smoothing robot motion data directly in the browser. It combines a 3D robot visualizer (Three.js) with a custom 2D curve editor to modify joint angles, base positions, and base rotations frame-by-frame.
+**Robot Motion Editor** is a web-based tool developed by **Ziwen Zhuang** for visualizing, editing, and smoothing robot motion data directly in the browser. It combines a 3D robot visualizer (Three.js) with a custom 2D curve editor to modify joint angles, base positions, and base rotations frame-by-frame.
 
 ## 🌟 Features
 
@@ -15,14 +15,14 @@
     *   Click-and-drag to modify keyframes.
     *   Scrub through the timeline to see immediate 3D feedback.
 *   **Smoothing**: Apply a moving average filter to smooth out jittery motion curves.
-*   **Export**: Save modified motion data back to a binary `.npz` file.
+*   **Export**: Save modified motion data back to a `.npz` file in this format.
 
 ## 🛠️ Tech Stack
 
 *   **Frontend**: HTML5, JavaScript (ES6 Modules)
 *   **3D Engine**: [Three.js](https://threejs.org/)
 *   **Loaders**: `urdf-loader`
-*   **Backend**: Python (Flask) – *Required for parsing and saving binary NumPy files.*
+*   **Backend**: Python (Flask) – *Required for parsing and saving npz files.*
 
 ## 📂 Project Structure
 
@@ -66,7 +66,7 @@ Open your browser and navigate to:
 ## 📖 User Guide
 
 1.  **Load Robot**:
-    *   Enter the filename of your URDF (e.g., `humanoid.urdf`) in the sidebar text box.
+    *   Enter the relative file path of your URDF (e.g., `static/unitree_g1/urdf/g1_29dof_torsobase_popsicle.urdf`) in the sidebar text box.
     *   Click **"1. Load Robot"**.
 2.  **Load Motion**:
     *   Click "Choose File" and select a valid `.npz` file.
@@ -85,6 +85,7 @@ Open your browser and navigate to:
 The application expects `.npz` files with the following NumPy arrays:
 
 *   `joint_pos`: `(num_frames, num_joints)` - Float array of joint angles.
-*   `base_pos_w`: `(num_frames, 3)` - [Optional] Global position formatted as `[x, y, z]`.
-*   `base_quat_w`: `(num_frames, 4)` - [Optional] Global orientation formatted as `[w, x, y, z]`.
+*   `base_pos_w`: `(num_frames, 3)` - Global position formatted as `[x, y, z]`.
+*   `base_quat_w`: `(num_frames, 4)` - Global orientation formatted as `[w, x, y, z]`.
 *   `joint_names`: List of strings matching the URDF joint names.
+*   `framerate`: The framerate of the motion, if not provided, will be exported as 30.

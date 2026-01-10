@@ -66,7 +66,7 @@ Open your browser and navigate to:
 ## 📖 User Guide
 
 1.  **Load Robot**:
-    *   Enter the relative file path of your URDF (e.g., `static/unitree_g1/urdf/g1_29dof_torsobase_popsicle.urdf`) in the sidebar text box.
+    *   Enter the relative file path (w.r.t `static/`) of your URDF (e.g., `unitree_g1/urdf/g1_29dof_torsobase_popsicle.urdf`) in the sidebar text box.
     *   Click **"1. Load Robot"**.
 2.  **Load Motion**:
     *   Click "Choose File" and select a valid `.npz` file.

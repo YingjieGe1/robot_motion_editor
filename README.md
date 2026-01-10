@@ -1,6 +1,6 @@
 # Robot Motion Editor
 
-**Robot Motion Editor** is a web-based tool developed by **Ziwen Zhuang** for visualizing, editing, and smoothing robot motion data directly in the browser. It combines a 3D robot visualizer (Three.js) with a custom 2D curve editor to modify joint angles, base positions, and base rotations frame-by-frame.
+**Robot Motion Editor** is a web-based tool developed by **Project Instinct group** for visualizing, editing, and smoothing robot motion data directly in the browser. It combines a 3D robot visualizer (Three.js) with a custom 2D curve editor to modify joint angles, base positions, and base rotations frame-by-frame.
 
 ## 🌟 Features
 

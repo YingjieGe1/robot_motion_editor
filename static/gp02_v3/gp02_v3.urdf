@@ -433,6 +433,24 @@
       </material>
     </visual>
     <visual>
+      <origin xyz="0.14 0.02 -0.05" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.005" />
+      </geometry>
+      <material name="foot_sphere">
+        <color rgba="1 0 0 0.75" />
+      </material>
+    </visual>
+    <visual>
+      <origin xyz="0.14 -0.02 -0.05" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.005" />
+      </geometry>
+      <material name="foot_sphere">
+        <color rgba="1 0 0 0.75" />
+      </material>
+    </visual>
+    <visual>
       <origin xyz="-0.045 0.025 -0.05" rpy="0 0 0" />
       <geometry>
         <sphere radius="0.005" />
@@ -459,6 +477,18 @@
     </collision>
     <collision>
       <origin xyz="0.11 -0.032 -0.05" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.005"/>
+      </geometry>
+    </collision>
+    <collision>
+      <origin xyz="0.14 0.02 -0.05" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.005"/>
+      </geometry>
+    </collision>
+    <collision>
+      <origin xyz="0.14 -0.02 -0.05" rpy="0 0 0" />
       <geometry>
         <sphere radius="0.005"/>
       </geometry>
@@ -533,6 +563,12 @@
           filename="meshes/right_hip_pitch_link.STL" />
       </geometry>
     </collision> -->
+    <collision>
+      <origin xyz="0 -0.05 -0.03" rpy="0 1.24 0" />
+      <geometry>
+        <cylinder radius="0.045" length="0.06" />
+      </geometry>
+    </collision>
   </link>
   <joint
     name="right_hip_pitch_joint"
@@ -866,6 +902,24 @@
       </material>
     </visual>
     <visual>
+      <origin xyz="0.14 0.02 -0.05" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.005" />
+      </geometry>
+      <material name="foot_sphere">
+        <color rgba="1 0 0 0.75" />
+      </material>
+    </visual>
+    <visual>
+      <origin xyz="0.14 -0.02 -0.05" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.005" />
+      </geometry>
+      <material name="foot_sphere">
+        <color rgba="1 0 0 0.75" />
+      </material>
+    </visual>
+    <visual>
       <origin xyz="-0.045 0.025 -0.05" rpy="0 0 0" />
       <geometry>
         <sphere radius="0.005" />
@@ -892,6 +946,18 @@
     </collision>
     <collision>
       <origin xyz="0.11 -0.032 -0.05" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.005"/>
+      </geometry>
+    </collision>
+    <collision>
+      <origin xyz="0.14 0.02 -0.05" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.005"/>
+      </geometry>
+    </collision>
+    <collision>
+      <origin xyz="0.14 -0.02 -0.05" rpy="0 0 0" />
       <geometry>
         <sphere radius="0.005"/>
       </geometry>
@@ -1038,8 +1104,8 @@
     <axis
       xyz="1 0 0" />
     <limit
-      lower="-0.52"
-      upper="0.52"
+      lower="-0.17"
+      upper="0.17"
       effort="88"
       velocity="32" />
   </joint>
@@ -1191,7 +1257,7 @@
       xyz="1 0 0" />
     <limit
       lower="0"
-      upper="2.62"
+      upper="1.919862"
       effort="25"
       velocity="37" />
   </joint>
@@ -1310,7 +1376,7 @@
     type="revolute">
     <origin
       xyz="0.02 -0.001 -0.10105"
-      rpy="0 0 0" />
+      rpy="0 1.571 0" />
     <parent
       link="left_shoulder_yaw_link" />
     <child
@@ -1318,13 +1384,13 @@
     <axis
       xyz="0 1 0" />
     <limit
-      lower="-1.05"
-      upper="1.57"
+      lower="-2.094395"
+      upper="0"
       effort="25"
       velocity="37" />
   </joint>
   <link
-    name="left_elbow_yaw_link">
+    name="left_wrist_yaw_link">
     <inertial>
       <origin
         xyz="0.126317 -0.003467 0.005341"
@@ -1345,7 +1411,7 @@
         rpy="0 0 0" />
       <geometry>
         <mesh
-          filename="meshes/left_elbow_yaw_link.STL" />
+          filename="meshes/left_wrist_yaw_link.STL" />
       </geometry>
       <material
         name="">
@@ -1359,18 +1425,18 @@
         rpy="0 0 0" />
       <geometry>
         <mesh
-          filename="meshes/left_elbow_yaw_link.STL" />
+          filename="meshes/left_wrist_yaw_link.STL" />
       </geometry>
     </collision> -->
     <collision>
-      <origin xyz="0.135 0 0" rpy="0 0 0" />
+      <origin xyz="0.125 0 0" rpy="0 1.57079632679 0" />
       <geometry>
-        <box size="0.2 0.045 0.07" />
+        <cylinder radius="0.0225" length="0.15" />
       </geometry>
     </collision>
   </link>
   <joint
-    name="left_elbow_yaw_joint"
+    name="left_wrist_yaw_joint"
     type="revolute">
     <origin
       xyz="0.1137 0.001 -0.02"
@@ -1378,7 +1444,7 @@
     <parent
       link="left_elbow_link" />
     <child
-      link="left_elbow_yaw_link" />
+      link="left_wrist_yaw_link" />
     <axis
       xyz="1 0 0" />
     <limit
@@ -1498,7 +1564,7 @@
     <axis
       xyz="1 0 0" />
     <limit
-      lower="-2.62"
+      lower="-1.919862"
       upper="0"
       effort="25"
       velocity="37" />
@@ -1618,7 +1684,7 @@
     type="revolute">
     <origin
       xyz="0.02 0.001 -0.10105"
-      rpy="0 0 0" />
+      rpy="0 1.571 0" />
     <parent
       link="right_shoulder_yaw_link" />
     <child
@@ -1626,13 +1692,13 @@
     <axis
       xyz="0 1 0" />
     <limit
-      lower="-1.05"
-      upper="1.57"
+      lower="-2.094395"
+      upper="0"
       effort="25"
       velocity="37" />
   </joint>
   <link
-    name="right_elbow_yaw_link">
+    name="right_wrist_yaw_link">
     <inertial>
       <origin
         xyz="0.125130 0.003017 0.004236"
@@ -1653,7 +1719,7 @@
         rpy="0 0 0" />
       <geometry>
         <mesh
-          filename="meshes/right_elbow_yaw_link.STL" />
+          filename="meshes/right_wrist_yaw_link.STL" />
       </geometry>
       <material
         name="">
@@ -1667,18 +1733,18 @@
         rpy="0 0 0" />
       <geometry>
         <mesh
-          filename="meshes/right_elbow_yaw_link.STL" />
+          filename="meshes/right_wrist_yaw_link.STL" />
       </geometry>
     </collision> -->
     <collision>
-      <origin xyz="0.135 0 0" rpy="0 0 0" />
+      <origin xyz="0.125 0 0" rpy="0 1.57079632679 0" />
       <geometry>
-        <box size="0.2 0.045 0.07" />
+        <cylinder radius="0.0225" length="0.15" />
       </geometry>
     </collision>
   </link>
   <joint
-    name="right_elbow_yaw_joint"
+    name="right_wrist_yaw_joint"
     type="revolute">
     <origin
       xyz="0.1137 -0.001 -0.02"
@@ -1686,7 +1752,7 @@
     <parent
       link="right_elbow_link" />
     <child
-      link="right_elbow_yaw_link" />
+      link="right_wrist_yaw_link" />
     <axis
       xyz="1 0 0" />
     <limit

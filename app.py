@@ -4,6 +4,9 @@ import os
 import io
 import xml.etree.ElementTree as ET
 import uuid
+import pickle
+import sys
+import copy
 
 app = Flask(__name__)
 UPLOADED_ARCHIVES = {}
@@ -142,8 +145,9 @@ def _canonical_joint_names_for_robot(urdf_name, joint_count):
 
 
 def _infer_joint_names(data, urdf_name=None):
-    if 'joint_names' in data.files:
-        return data['joint_names'].tolist(), False
+    if _data_has(data, 'joint_names'):
+        joint_names = _data_get(data, 'joint_names')
+        return joint_names.tolist() if hasattr(joint_names, 'tolist') else list(joint_names), False
 
     joint_pos = _extract_joint_pos(data)
     joint_count = int(joint_pos.shape[1]) if joint_pos is not None and joint_pos.ndim > 1 else 0
@@ -158,10 +162,26 @@ def _infer_joint_names(data, urdf_name=None):
     return [f'joint_{i}' for i in range(joint_count)], True
 
 
+def _data_files(data):
+    if hasattr(data, 'files'):
+        return data.files
+    if hasattr(data, 'keys'):
+        return data.keys()
+    return []
+
+
+def _data_has(data, key):
+    return key in _data_files(data)
+
+
+def _data_get(data, key):
+    return data[key]
+
+
 def _extract_first_available(data, *keys):
     for key in keys:
-        if key in data.files:
-            return data[key]
+        if _data_has(data, key):
+            return _data_get(data, key)
     return None
 
 
@@ -174,10 +194,10 @@ def _extract_base_pos(data):
 
 
 def _extract_base_quat(data):
-    if 'base_quat_w' in data.files:
-        return data['base_quat_w']
-    if 'root_rot' in data.files:
-        root_rot = data['root_rot']
+    if _data_has(data, 'base_quat_w'):
+        return _data_get(data, 'base_quat_w')
+    if _data_has(data, 'root_rot'):
+        root_rot = _data_get(data, 'root_rot')
         if root_rot.ndim == 2 and root_rot.shape[1] == 4:
             # Many source motion files store quaternions as xyzw, while the editor uses wxyz.
             return root_rot[:, [3, 0, 1, 2]]
@@ -190,14 +210,21 @@ def _extract_framerate(data):
     return float(framerate) if framerate is not None else 30.0
 
 
-def _csv_quat_order_for_motion(urdf_name, joint_count):
+def _csv_quat_order_for_motion(urdf_name, joint_count, requested_order=None):
+    if requested_order in ('wxyz', 'xyzw'):
+        return requested_order
+
     canonical_joint_names = _canonical_joint_names_for_robot(urdf_name, joint_count)
     if canonical_joint_names == GP02_V3_24_DOF_JOINT_NAMES:
+        return 'xyzw'
+    normalized = urdf_name.replace('\\', '/').lower() if urdf_name else ''
+    if 'agibot_x2' in normalized:
+        # Most X2 CSVs in our pipeline store root quaternions as xyzw.
         return 'xyzw'
     return 'wxyz'
 
 
-def _load_csv_motion(file_storage, urdf_name=None):
+def _load_csv_motion(file_storage, urdf_name=None, requested_quat_order=None):
     file_storage.stream.seek(0)
     matrix = np.loadtxt(file_storage.stream, delimiter=',')
     matrix = np.atleast_2d(matrix)
@@ -212,7 +239,7 @@ def _load_csv_motion(file_storage, urdf_name=None):
     base_end = CSV_BASE_POS_DIM
     quat_end = base_end + CSV_BASE_QUAT_DIM
     joint_count = int(matrix.shape[1] - quat_end)
-    quat_order = _csv_quat_order_for_motion(urdf_name, joint_count)
+    quat_order = _csv_quat_order_for_motion(urdf_name, joint_count, requested_quat_order)
     base_quat_w = matrix[:, base_end:quat_end]
     if quat_order == 'xyzw':
         base_quat_w = base_quat_w[:, [3, 0, 1, 2]]
@@ -226,15 +253,53 @@ def _load_csv_motion(file_storage, urdf_name=None):
     }
 
 
-def _materialize_npz_data(data):
+def _materialize_motion_data(data):
     return {
-        key: np.array(data[key], copy=True)
-        for key in data.files
+        key: np.array(_data_get(data, key), copy=True) if isinstance(_data_get(data, key), np.ndarray)
+        else copy.deepcopy(_data_get(data, key))
+        for key in _data_files(data)
     }
+
+
+def _install_numpy_pickle_compat():
+    # NumPy 2.x pickles reference numpy._core; NumPy 1.x exposes the same modules under numpy.core.
+    if 'numpy._core' not in sys.modules:
+        sys.modules['numpy._core'] = np.core
+    if 'numpy._core.multiarray' not in sys.modules:
+        sys.modules['numpy._core.multiarray'] = np.core.multiarray
+    if 'numpy._core.numeric' not in sys.modules:
+        sys.modules['numpy._core.numeric'] = np.core.numeric
+
+
+def _load_pickle_motion(file_storage):
+    file_storage.stream.seek(0)
+    _install_numpy_pickle_compat()
+    data = pickle.load(file_storage.stream)
+    if not hasattr(data, 'keys'):
+        raise ValueError('PKL motion file must contain a dictionary-like object')
+    return data
+
+
+def _default_motion_filename(upload_format):
+    if upload_format == 'csv':
+        return 'edited_motion.csv'
+    if upload_format == 'pkl':
+        return 'edited_motion.pkl'
+    return 'edited_motion.npz'
 
 
 def _convert_to_original_dtype(values, original_array):
     return np.asarray(values, dtype=original_array.dtype if hasattr(original_array, 'dtype') else None)
+
+
+def _restore_scalar_or_array(value, original_value):
+    if isinstance(original_value, np.ndarray):
+        return np.asarray(value, dtype=original_value.dtype)
+    if isinstance(original_value, (int, np.integer)):
+        return int(round(float(value)))
+    if isinstance(original_value, (float, np.floating)):
+        return float(value)
+    return copy.deepcopy(value)
 
 
 def _restore_original_archive(session, edited_data):
@@ -247,7 +312,7 @@ def _restore_original_archive(session, edited_data):
         return np.concatenate([base_pos_w, base_quat_w, joint_pos], axis=1)
 
     original_data = {
-        key: np.array(value, copy=True)
+        key: np.array(value, copy=True) if isinstance(value, np.ndarray) else copy.deepcopy(value)
         for key, value in session['original_data'].items()
     }
 
@@ -269,9 +334,9 @@ def _restore_original_archive(session, edited_data):
         original_data['root_rot'] = _convert_to_original_dtype(root_rot_xyzw, original_data['root_rot'])
 
     if 'framerate' in original_data and 'framerate' in edited_data:
-        original_data['framerate'] = np.asarray(edited_data['framerate'], dtype=original_data['framerate'].dtype)
+        original_data['framerate'] = _restore_scalar_or_array(edited_data['framerate'], original_data['framerate'])
     elif 'fps' in original_data and 'framerate' in edited_data:
-        original_data['fps'] = np.asarray(edited_data['framerate'], dtype=original_data['fps'].dtype)
+        original_data['fps'] = _restore_scalar_or_array(edited_data['framerate'], original_data['fps'])
 
     if 'joint_names' in original_data and 'joint_names' in edited_data:
         original_data['joint_names'] = np.asarray(edited_data['joint_names'], dtype=original_data['joint_names'].dtype)
@@ -295,10 +360,22 @@ def upload_motion():
     
     try:
         filename = (file.filename or '').lower()
-        upload_format = 'csv' if filename.endswith('.csv') else 'npz'
+        if filename.endswith('.csv'):
+            upload_format = 'csv'
+        elif filename.endswith('.pkl') or filename.endswith('.pickle'):
+            upload_format = 'pkl'
+        else:
+            upload_format = 'npz'
 
         if upload_format == 'csv':
-            csv_data = _load_csv_motion(file, request.form.get('urdf_name'))
+            requested_quat_order = (request.form.get('csv_quat_order') or 'auto').strip().lower()
+            if requested_quat_order == 'auto':
+                requested_quat_order = None
+            csv_data = _load_csv_motion(
+                file,
+                request.form.get('urdf_name'),
+                requested_quat_order=requested_quat_order,
+            )
             joint_pos = csv_data['joint_pos']
             base_pos_w = csv_data['base_pos_w']
             base_quat_w = csv_data['base_quat_w']
@@ -319,7 +396,7 @@ def upload_motion():
             archive_data = csv_data
         else:
             # Load the NPZ content directly from memory
-            data = np.load(file, allow_pickle=True)
+            data = _load_pickle_motion(file) if upload_format == 'pkl' else np.load(file, allow_pickle=True)
             joint_pos = _extract_joint_pos(data)
             base_pos_w = _extract_base_pos(data)
             base_quat_w = _extract_base_quat(data)
@@ -333,7 +410,7 @@ def upload_motion():
 
             joint_names, inferred_joint_names = _infer_joint_names(data, request.form.get('urdf_name'))
             framerate = _extract_framerate(data)
-            archive_data = _materialize_npz_data(data)
+            archive_data = _materialize_motion_data(data)
 
         urdf_joint_names = _safe_joint_names_from_urdf(request.form.get('urdf_name'))
         joint_mapping_note = None
@@ -353,14 +430,14 @@ def upload_motion():
         session_id = str(uuid.uuid4())
         UPLOADED_ARCHIVES[session_id] = {
             'original_data': archive_data,
-            'original_filename': file.filename or 'edited_motion.npz',
+            'original_filename': file.filename or _default_motion_filename(upload_format),
             'format': upload_format,
             'csv_quat_order': archive_data.get('quat_order') if upload_format == 'csv' else None,
         }
         
         response_data = {
             'session_id': session_id,
-            'original_filename': file.filename or 'edited_motion.npz',
+            'original_filename': file.filename or _default_motion_filename(upload_format),
             'joint_names': joint_names,
             'joint_pos': joint_pos.tolist(),
             'base_pos_w': base_pos_w.tolist(),
@@ -370,6 +447,7 @@ def upload_motion():
             'inferred_joint_names': inferred_joint_names,
             'source_format': upload_format,
             'joint_mapping_note': joint_mapping_note,
+            'csv_quat_order': archive_data.get('quat_order') if upload_format == 'csv' else None,
         }
         
         return jsonify(response_data)
@@ -389,7 +467,7 @@ def save_motion():
         session_id = data.get('session_id')
         session = UPLOADED_ARCHIVES.get(session_id)
         if not session:
-            return jsonify({"error": "Upload session expired. Please re-upload the original NPZ before saving."}), 400
+            return jsonify({"error": "Upload session expired. Please re-upload the original motion file before saving."}), 400
 
         output_dict = _restore_original_archive(session, data)
 
@@ -397,6 +475,8 @@ def save_motion():
         memory_file = io.BytesIO()
         if session.get('format') == 'csv':
             np.savetxt(memory_file, output_dict, delimiter=',', fmt='%.18e')
+        elif session.get('format') == 'pkl':
+            pickle.dump(output_dict, memory_file, protocol=pickle.HIGHEST_PROTOCOL)
         else:
             np.savez(memory_file, **output_dict)
         memory_file.seek(0)
@@ -410,7 +490,7 @@ def save_motion():
         )
 
     except Exception as e:
-        print(f"Error saving NPZ: {e}")
+        print(f"Error saving motion: {e}")
         return jsonify({"error": str(e)}), 500
 
 if __name__ == '__main__':

@@ -1,0 +1,2206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Robot Motion Editor - XSimple</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: sans-serif; background-color: #2d2d2d; }
+        * { user-select: none; } 
+
+        /* SIDEBARS */
+        #sidebar {
+            position: absolute; top: 10px; left: 10px; 
+            background: rgba(255,255,255,0.95); padding: 15px;
+            border-radius: 8px; width: 300px; max-height: calc(60vh - 30px); overflow-y: auto;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+            z-index: 100;
+            display: flex; flex-direction: column; gap: 10px;
+            user-select: text;
+        }
+        #channelSidebar {
+            position: absolute; top: 10px; right: 10px;
+            background: rgba(255,255,255,0.95); padding: 15px;
+            border-radius: 8px; width: 280px; max-height: calc(60vh - 30px); overflow-y: auto;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+            z-index: 100;
+            display: flex; flex-direction: column; gap: 10px;
+            user-select: text;
+        }
+        .section-label {
+            font-weight: bold; font-size: 12px; color: #666; text-transform: uppercase; 
+            margin-top: 10px; border-bottom: 1px solid #ddd;
+        }
+
+        /* BOTTOM EDITOR */
+        #curveEditor {
+            position: absolute; bottom: 0; left: 0; width: 100%; height: 30vh;
+            background: #fff; border-top: 2px solid #444; z-index: 100;
+            display: none;
+            padding: 0; 
+        }
+
+        canvas#nativeCurveCanvas {
+            width: 100%; height: 100%;
+            display: block;
+            cursor: crosshair;
+        }
+
+        /* OVERLAYS */
+        #editorControls {
+            position: absolute; top: 10px; left: 10px; right: 10px;
+            display: flex; justify-content: space-between; pointer-events: none;
+        }
+        .control-box { pointer-events: auto; background: rgba(255,255,255,0.8); padding: 5px 10px; border-radius: 4px; border: 1px solid #ccc; }
+
+        /* BOTTOM SLIDER */
+        #timelineWrapper {
+            position: absolute; bottom: 5px; left: 10px; right: 10px; height: 30px;
+            display: flex; align-items: center; gap: 10px;
+            z-index: 102; background: rgba(255,255,255,0.8);
+            padding: 0 10px; border-radius: 15px;
+        }
+        input[type=range] { flex: 1; cursor: pointer; }
+
+        /* FORM ELEMENTS */
+        input[type=text], select { width: 100%; box-sizing: border-box; padding: 6px; margin-bottom:5px; min-height: 36px; background: #fff; }
+        button { 
+            padding: 8px; width: 100%; cursor: pointer;
+            background-color: #007bff; color: white; border: none; border-radius: 4px; 
+            font-weight: bold; transition: background 0.2s; position: relative; z-index: 5; pointer-events: auto;
+        }
+        button:hover { background-color: #0056b3; }
+        button.success { background-color: #28a745; }
+        button.warning { background-color: #ffc107; color: #000; }
+
+        #jointListContainer {
+            max-height: 300px; overflow-y: auto; border: 1px solid #ccc; background: #f9f9f9;
+        }
+        #partListContainer {
+            max-height: 180px;
+            overflow-y: auto;
+            border: 1px solid #ddd;
+            background: #fafafa;
+            padding: 4px;
+        }
+        .joint-item { padding: 6px; cursor: pointer; font-size: 12px; border-bottom: 1px solid #eee; }
+        .joint-item.active { background: #007bff; color: white; }
+        .joint-item.special { background: #eef; font-weight: 500; }
+        .part-item { padding: 6px; cursor: pointer; font-size: 12px; border: 1px solid #ddd; background: #fafafa; border-radius: 4px; }
+        .part-item.active { background: #007bff; color: white; border-color: #007bff; }
+        .part-item.locked { background: #fff3cd; border-color: #e0b14b; }
+        .part-item.active.locked { background: #b88700; color: white; border-color: #b88700; }
+    </style>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/examples/jsm/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+                "urdf-loader": "https://unpkg.com/urdf-loader@0.12.1/src/URDFLoader.js"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <div id="sidebar">
+        <h3 style="margin:0; text-align:center;">XSimple Editor</h3>
+        <div class="control-group">
+            <select id="urdfName" aria-label="Robot file">
+                {% for robot_file in robot_files %}
+                <option value="{{ robot_file }}" {% if robot_file == default_urdf %}selected{% endif %}>{{ robot_file }}</option>
+                {% endfor %}
+            </select>
+            <button id="loadUrdfBtn">1. Load Robot</button>
+        </div>
+        <div class="control-group">
+            <input type="file" id="npzInput" accept=".npz,.csv">
+            <small id="statusMsg" style="color:#666;">No motion loaded</small>
+        </div>
+        <button id="undoBtn" style="margin-bottom:5px;">Undo</button>
+        <div style="display:flex; gap:6px; margin-bottom:5px;">
+            <button class="warning" id="smoothBtn" style="flex:1;">Smooth Current Curve</button>
+            <button class="warning" id="smoothSegmentBtn" style="flex:1;">Smooth Key Range</button>
+        </div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:5px;">
+            <button id="toggleKeyBtn" style="flex:1;">Toggle Keyframe</button>
+            <button id="interpolateBtn" style="flex:1;">Interpolate Keys</button>
+            <button id="alignAfterKeyBtn" style="flex:1;">Align After Key</button>
+        </div>
+        <div style="display:flex; gap:6px; margin-bottom:5px;">
+            <button id="prevKeyBtn" style="flex:1;">Prev Key</button>
+            <button id="nextKeyBtn" style="flex:1;">Next Key</button>
+        </div>
+        <label style="display:flex; align-items:center; gap:6px; font-size:12px; margin-bottom:5px;">
+            <input type="checkbox" id="keyframesOnlyToggle">
+            Show Only Keyframes
+        </label>
+        <label style="display:block; font-size:12px; margin-bottom:8px;">
+            Interpolation
+            <select id="interpModeSelect" style="width:100%; margin-top:4px; padding:6px;">
+                <option value="linear">Linear</option>
+                <option value="catmull">Catmull-Rom</option>
+            </select>
+        </label>
+        
+        <!-- Instructions for Keyboard -->
+        <div style="font-size:10px; color:#666; background:#eee; padding:5px; margin-bottom:5px;">
+            <b>Keys:</b> &larr;/&rarr; Frame (step) | &uarr;/&darr; Value (hold) | Ctrl/Cmd+Z undo
+        </div>
+        <div style="font-size:10px; color:#666; background:#eef; padding:5px; margin-bottom:5px;">
+            <b>Keyframes:</b> K toggle | , previous | . next | I interpolate | A align after key | Shift+K toggle keyframe-only view
+        </div>
+        <div style="font-size:10px; color:#666; background:#eef8ff; padding:5px; margin-bottom:5px;">
+            <b>3D Edit:</b> Double-click any movable part to pick it. Drag the gizmo, or hold Ctrl and drag the part to move it
+        </div>
+        <div style="font-size:10px; color:#666; background:#f3f3f3; padding:5px; margin-bottom:5px;">
+            <b>Multi-select:</b> Ctrl/Cmd+click channels to edit them together
+        </div>
+        <button id="saveBtn" class="success" style="margin-top:10px;">Download Motion NPZ</button>
+    </div>
+
+    <div id="channelSidebar">
+        <div style="font-weight:bold;">Parts</div>
+        <div style="font-size:10px; color:#666; background:#eef8ff; padding:5px;">
+            <b>IK:</b> Double-click any movable part in 3D, or pick it here, then lock it or drag it
+        </div>
+        <div style="font-size:10px; color:#666; background:#f3f3f3; padding:5px;">
+            <b>Multi-select:</b> Ctrl/Cmd+click channels to edit them together
+        </div>
+        <div id="partStatusMsg" style="font-size:11px; color:#444; background:#f5f5f5; padding:6px; border-radius:4px;">
+            No part selected
+        </div>
+        <div id="partListContainer" style="display:flex; flex-direction:column; gap:6px;"></div>
+        <div style="display:flex; gap:6px;">
+            <button id="lockPartBtn" style="flex:1;">Lock Part</button>
+            <button id="unlockPartBtn" style="flex:1;">Unlock Part</button>
+        </div>
+        <div style="font-weight:bold; margin-top:6px;">Channels</div>
+        <div id="jointListContainer"></div>
+    </div>
+
+    <div id="curveEditor">
+        <div id="editorControls">
+            <div class="control-box">
+                <span style="font-weight:bold; color:#007bff" id="activeJointName">None</span>
+            </div>
+            <div class="control-box">
+                Frame: <span id="frameDisplay">0</span> | Value: <span id="valDisplay">0.00</span>
+            </div>
+        </div>
+        <div id="timelineWrapper">
+            <span style="font-size:12px; font-weight:bold;">Play/Scrub:</span>
+            <input type="range" id="timelineSlider" min="0" max="100" value="0">
+        </div>
+        <canvas id="nativeCurveCanvas"></canvas>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+        import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
+        import URDFLoader from 'urdf-loader';
+
+        // =========================================================
+        //  EDITOR LOGIC & CANVAS
+        // =========================================================
+        const canvas = document.getElementById('nativeCurveCanvas');
+        const ctx = canvas.getContext('2d');
+        const DEFAULT_URDF = {{ default_urdf|tojson }};
+        let editorWidth, editorHeight;
+        
+        let isDragging = false;
+        let dragIndex = -1;
+        let hoverIndex = -1;
+        let dragUndoCaptured = false;
+        
+        const PAD_TOP = 40;
+        const PAD_BOTTOM = 50;
+        const PAD_LEFT = 10;
+        const PAD_RIGHT = 10;
+        const undoStack = [];
+        const MAX_UNDO_STEPS = 50;
+        const raycaster = new THREE.Raycaster();
+        const pointer = new THREE.Vector2();
+        const tempVecA = new THREE.Vector3();
+        const tempVecB = new THREE.Vector3();
+        const tempVecC = new THREE.Vector3();
+        const tempQuatA = new THREE.Quaternion();
+        const tempQuatB = new THREE.Quaternion();
+        const tempEuler = new THREE.Euler();
+        const dragPlane = new THREE.Plane();
+        const dragIntersection = new THREE.Vector3();
+        const dragOffset = new THREE.Vector3();
+        const IK_EPSILON = 1e-3;
+        const IK_POSITION_WEIGHT = 1.0;
+        const IK_ROTATION_WEIGHT = 0.35;
+        const IK_DAMPING = 0.15;
+        const IK_STEP_LIMIT = 0.18;
+        const IK_MAX_ITERATIONS = 18;
+
+        async function populateRobotFileOptions(preferredValue = DEFAULT_URDF) {
+            const select = document.getElementById('urdfName');
+            try {
+                const res = await fetch('/list_robot_files');
+                const data = await res.json();
+                const files = Array.isArray(data.files) ? data.files : [];
+                select.innerHTML = '';
+                files.forEach((file) => {
+                    const option = document.createElement('option');
+                    option.value = file;
+                    option.innerText = file;
+                    select.appendChild(option);
+                });
+                const fallback = data.default || DEFAULT_URDF;
+                const nextValue = files.includes(preferredValue)
+                    ? preferredValue
+                    : (files.includes(fallback) ? fallback : (files[0] || preferredValue));
+                select.value = nextValue;
+                if(select.value !== nextValue && nextValue) {
+                    const manualOption = document.createElement('option');
+                    manualOption.value = nextValue;
+                    manualOption.innerText = nextValue;
+                    select.appendChild(manualOption);
+                    select.value = nextValue;
+                }
+            } catch (error) {
+                select.innerHTML = '';
+                const option = document.createElement('option');
+                option.value = preferredValue;
+                option.innerText = preferredValue;
+                select.appendChild(option);
+                select.value = preferredValue;
+                console.warn('Failed to load robot file options', error);
+            }
+        }
+
+        function resizeEditor() {
+            const parent = document.getElementById('curveEditor');
+            if(parent.style.display === 'none') return;
+            editorWidth = parent.clientWidth;
+            editorHeight = parent.clientHeight;
+            const dpr = window.devicePixelRatio || 1;
+            canvas.width = editorWidth * dpr;
+            canvas.height = editorHeight * dpr;
+            ctx.scale(dpr, dpr);
+            canvas.style.width = editorWidth + 'px';
+            canvas.style.height = editorHeight + 'px';
+            drawCurve();
+        }
+        window.addEventListener('resize', resizeEditor);
+
+        // Unified Data API
+        function getChannelValueFor(type, index, f) {
+            if(!motionData) return 0;
+            if(f < 0 || f >= motionData.num_frames) return 0;
+            if(type === 'joint') return motionData.joint_pos[f][index];
+            if(type === 'pos') return motionData.base_pos_w[f][index];
+            if(type === 'rot') {
+                const qRaw = motionData.base_quat_w[f];
+                const q = new THREE.Quaternion(qRaw[1], qRaw[2], qRaw[3], qRaw[0]);
+                const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
+                return [e.x, e.y, e.z][index];
+            }
+            return 0;
+        }
+
+        function getChannelValue(f) {
+            return getChannelValueFor(activeType, activeIndex, f);
+        }
+
+        function setChannelValueFor(type, index, f, val) {
+            if(!motionData) return;
+            if(type === 'joint') {
+                motionData.joint_pos[f][index] = val;
+            } else if(type === 'pos') {
+                motionData.base_pos_w[f][index] = val;
+            } else if(type === 'rot') {
+                const qRaw = motionData.base_quat_w[f];
+                const q = new THREE.Quaternion(qRaw[1], qRaw[2], qRaw[3], qRaw[0]);
+                const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
+                if(index === 0) e.x = val;
+                if(index === 1) e.y = val;
+                if(index === 2) e.z = val;
+                q.setFromEuler(e);
+                motionData.base_quat_w[f] = [q.w, q.x, q.y, q.z];
+            }
+        }
+
+        function setChannelValue(f, val) {
+            setChannelValueFor(activeType, activeIndex, f, val);
+        }
+
+        function cloneKeyframesState() {
+            const cloned = {};
+            Object.entries(keyframesByChannel).forEach(([key, value]) => {
+                cloned[key] = Array.from(value);
+            });
+            return cloned;
+        }
+
+        function restoreKeyframesState(snapshot) {
+            Object.keys(keyframesByChannel).forEach(key => delete keyframesByChannel[key]);
+            Object.entries(snapshot).forEach(([key, value]) => {
+                keyframesByChannel[key] = new Set(value);
+            });
+        }
+
+        function cloneLockedPartsState() {
+            return Array.from(lockedParts.entries()).map(([name, entry]) => {
+                const posesByFrame = {};
+                Object.entries(entry?.posesByFrame || {}).forEach(([frameKey, pose]) => {
+                    posesByFrame[frameKey] = {
+                        position: [...pose.position],
+                        quaternion: [...pose.quaternion],
+                    };
+                });
+                return [name, { posesByFrame }];
+            });
+        }
+
+        function captureEditorState() {
+            return {
+                motionData: JSON.parse(JSON.stringify(motionData)),
+                keyframesByChannel: cloneKeyframesState(),
+                selectedChannels: JSON.parse(JSON.stringify(selectedChannels)),
+                lockedParts: cloneLockedPartsState(),
+                explicitlyUnlockedParts: Array.from(explicitlyUnlockedParts),
+                selectedPartName,
+                currentFrame,
+                activeIndex,
+                activeType,
+                keyframesOnlyView,
+                interpolationMode,
+            };
+        }
+
+        function pushUndoState() {
+            if(!motionData) return;
+            undoStack.push(captureEditorState());
+            if(undoStack.length > MAX_UNDO_STEPS) undoStack.shift();
+        }
+
+        function restoreEditorState(snapshot) {
+            motionData = snapshot.motionData;
+            restoreKeyframesState(snapshot.keyframesByChannel);
+            selectedChannels = snapshot.selectedChannels;
+            lockedParts.clear();
+            (snapshot.lockedParts || []).forEach(([name, entry]) => lockedParts.set(name, entry));
+            explicitlyUnlockedParts.clear();
+            (snapshot.explicitlyUnlockedParts || []).forEach((name) => explicitlyUnlockedParts.add(name));
+            selectedPartName = snapshot.selectedPartName || null;
+            currentFrame = snapshot.currentFrame;
+            activeIndex = snapshot.activeIndex;
+            activeType = snapshot.activeType;
+            keyframesOnlyView = snapshot.keyframesOnlyView;
+            interpolationMode = snapshot.interpolationMode;
+            document.getElementById('keyframesOnlyToggle').checked = keyframesOnlyView;
+            document.getElementById('interpModeSelect').value = interpolationMode;
+            refreshChannelSelectionUI();
+            refreshPartSelectionUI();
+            update3DRobot(currentFrame);
+            drawCurve();
+        }
+
+        function undoLastEdit() {
+            if(!undoStack.length) return;
+            restoreEditorState(undoStack.pop());
+        }
+
+        function drawCurve() {
+            if(!motionData || activeIndex === -1) return;
+            ctx.clearRect(0, 0, editorWidth, editorHeight);
+            
+            const count = motionData.num_frames;
+            const vals = []; 
+            for(let i=0; i<count; i++) vals.push(getChannelValue(i)); // Slow but safe generic access
+            const displayFrames = getDisplayFrames();
+            if(!displayFrames.length) return;
+            
+            // Scale
+            let minVal = -3.15, maxVal = 3.15;
+            if(activeType === 'pos') { minVal = -1.0; maxVal = 1.0; }
+            const dataMin = Math.min(...vals);
+            const dataMax = Math.max(...vals);
+            if(dataMin < minVal) minVal = dataMin - 0.1;
+            if(dataMax > maxVal) maxVal = dataMax + 0.1;
+
+            const valRange = maxVal - minVal;
+            const drawH = editorHeight - PAD_TOP - PAD_BOTTOM;
+            const drawW = editorWidth - PAD_LEFT - PAD_RIGHT;
+            const stepX = drawW / (count - 1);
+            const getX = (i) => PAD_LEFT + i * stepX;
+            const getY = (v) => PAD_TOP + drawH - ((v - minVal) / valRange * drawH);
+
+            // Grid
+            const yZero = getY(0);
+            ctx.beginPath(); ctx.strokeStyle = "#ddd"; ctx.lineWidth = 1;
+            if(yZero > PAD_TOP && yZero < (editorHeight - PAD_BOTTOM)) {
+                ctx.moveTo(PAD_LEFT, yZero); ctx.lineTo(editorWidth - PAD_RIGHT, yZero); ctx.stroke();
+            }
+
+            // Curve
+            ctx.beginPath(); ctx.strokeStyle = "#007bff"; ctx.lineWidth = 2;
+            const firstFrame = displayFrames[0];
+            ctx.moveTo(getX(firstFrame), getY(vals[firstFrame]));
+            for(let i=1; i<displayFrames.length; i++) {
+                const frame = displayFrames[i];
+                ctx.lineTo(getX(frame), getY(vals[frame]));
+            }
+            ctx.stroke();
+
+            // Marker (Current Frame)
+            const xCurrent = getX(currentFrame);
+            ctx.beginPath(); ctx.strokeStyle = "rgba(0,0,0,0.5)"; ctx.setLineDash([5, 5]);
+            ctx.moveTo(xCurrent, PAD_TOP); ctx.lineTo(xCurrent, editorHeight - PAD_BOTTOM);
+            ctx.stroke(); ctx.setLineDash([]);
+
+            // Points
+            const keyedFrames = getChannelKeyframes();
+            for(const frame of displayFrames) {
+                const cx = getX(frame); const cy = getY(vals[frame]);
+                ctx.beginPath();
+                if(keyedFrames.has(frame)) {
+                    ctx.fillStyle = "#8b5cf6";
+                    ctx.arc(cx, cy, frame === currentFrame ? 6 : 4, 0, Math.PI*2);
+                } else if(frame === currentFrame || frame === hoverIndex) {
+                    ctx.fillStyle = (frame===currentFrame) ? "#ff0000" : "#ffcc00"; // Highlight current frame distinctly
+                    ctx.arc(cx, cy, 5, 0, Math.PI*2); 
+                } else {
+                    ctx.fillStyle = "#007bff"; ctx.arc(cx, cy, 2.5, 0, Math.PI*2); 
+                }
+                ctx.fill();
+            }
+            canvas.scaleInfo = { minVal, valRange, drawH, stepX, getX, getY, displayFrames };
+        }
+
+        // --- MOUSE STUFF ---
+        function getMousePos(e) {
+            const rect = canvas.getBoundingClientRect();
+            return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+        }
+        canvas.addEventListener('mousedown', (e) => {
+            if(!motionData) return;
+            const m = getMousePos(e);
+            const info = canvas.scaleInfo;
+            let estIndex = Math.round((m.x - PAD_LEFT) / info.stepX);
+            if(keyframesOnlyView && info.displayFrames?.length) {
+                estIndex = info.displayFrames.reduce((best, frame) =>
+                    Math.abs(frame - estIndex) < Math.abs(best - estIndex) ? frame : best,
+                info.displayFrames[0]);
+            }
+            
+            if(estIndex >= 0 && estIndex < motionData.num_frames) {
+                const val = getChannelValue(estIndex);
+                const py = info.getY(val);
+                // Allow clicking anywhere in column to jump to frame, but only circle to drag
+                update3DRobot(estIndex);
+                dragIndex = estIndex;
+                if(Math.abs(m.y - py) < 30 && (!keyframesOnlyView || getChannelKeyframes().has(estIndex))) {
+                    isDragging = true;
+                    if(!dragUndoCaptured) {
+                        pushUndoState();
+                        dragUndoCaptured = true;
+                    }
+                }
+                drawCurve();
+            }
+        });
+        canvas.addEventListener('mousemove', (e) => {
+            if(!motionData) return;
+            const m = getMousePos(e);
+            const info = canvas.scaleInfo;
+            
+            if(isDragging && dragIndex !== -1) {
+                let newVal = ((PAD_TOP + info.drawH - m.y) / info.drawH) * info.valRange + info.minVal;
+                const delta = newVal - getChannelValue(dragIndex);
+                applyDeltaToSelection(dragIndex, delta);
+                document.getElementById('valDisplay').innerText = newVal.toFixed(3);
+                update3DRobot(dragIndex);
+                drawCurve();
+                return;
+            }
+
+            let estIndex = Math.round((m.x - PAD_LEFT) / info.stepX);
+            if(keyframesOnlyView && info.displayFrames?.length) {
+                estIndex = info.displayFrames.reduce((best, frame) =>
+                    Math.abs(frame - estIndex) < Math.abs(best - estIndex) ? frame : best,
+                info.displayFrames[0]);
+            }
+            if(estIndex >= 0 && estIndex < motionData.num_frames) {
+                const val = getChannelValue(estIndex);
+                const py = info.getY(val);
+                const canHover = !keyframesOnlyView || getChannelKeyframes().has(estIndex);
+                if(Math.abs(m.y - py) < 30 && canHover) {
+                    hoverIndex = estIndex; canvas.style.cursor = 'pointer';
+                    document.getElementById('valDisplay').innerText = val.toFixed(3);
+                } else {
+                    hoverIndex = -1; canvas.style.cursor = 'default';
+                }
+            }
+            drawCurve(); 
+        });
+        canvas.addEventListener('mouseup', () => { isDragging = false; dragIndex = -1; dragUndoCaptured = false; drawCurve(); });
+        canvas.addEventListener('mouseleave', () => { isDragging = false; dragIndex = -1; dragUndoCaptured = false; drawCurve(); });
+
+        // =========================================================
+        //  3D SCENE & APP STATE
+        // =========================================================
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x2d2d2d);
+        scene.add(new THREE.GridHelper(50, 50).rotateX(Math.PI/2));
+        scene.add(new THREE.AxesHelper(2));
+
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.01, 1000);
+        camera.position.set(3, -3, 3);
+        camera.up.set(0, 0, 1);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        let robot = null;
+        let motionData = null;
+        let currentFrame = 0;
+        let activeIndex = -1; 
+        let activeType = 'joint'; 
+        const jointsMap = {};
+        const keyframesByChannel = {};
+        const lockedParts = new Map();
+        const explicitlyUnlockedParts = new Set();
+        const partItemsByName = new Map();
+        let nodeToLinkName = new WeakMap();
+        let linkObjectsByName = new Map();
+        let endEffectors = new Map();
+        let selectedChannels = [];
+        let keyframesOnlyView = false;
+        let interpolationMode = 'linear';
+        let selectedPartName = null;
+        let constraintWarning = '';
+        let isTransformDragging = false;
+        let isCtrlDraggingPart = false;
+        const lockedPartHelperGroup = new THREE.Group();
+        const ikTargetObject = new THREE.Object3D();
+        const transformControls = new TransformControls(camera, renderer.domElement);
+        let suppressTransformEvent = false;
+
+        scene.add(new THREE.DirectionalLight(0xffffff, 1.5).translateZ(10));
+        scene.add(new THREE.AmbientLight(0x606060));
+        scene.add(lockedPartHelperGroup);
+        ikTargetObject.visible = false;
+        scene.add(ikTargetObject);
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.zoomSpeed = 0.05;
+        controls.minDistance = 0.4;
+        controls.maxDistance = 20;
+        const sidebarEl = document.getElementById('sidebar');
+        const channelSidebarEl = document.getElementById('channelSidebar');
+        const curveEditorEl = document.getElementById('curveEditor');
+        const orbitUiBlockers = [sidebarEl, channelSidebarEl, curveEditorEl].filter(Boolean);
+        let orbitSuspendDepth = 0;
+
+        function suspendOrbitControls() {
+            orbitSuspendDepth += 1;
+            controls.enabled = false;
+        }
+
+        function resumeOrbitControls() {
+            orbitSuspendDepth = Math.max(0, orbitSuspendDepth - 1);
+            if(orbitSuspendDepth === 0 && !isTransformDragging && !isCtrlDraggingPart) {
+                controls.enabled = true;
+            }
+        }
+
+        orbitUiBlockers.forEach((element) => {
+            element.addEventListener('pointerenter', suspendOrbitControls);
+            element.addEventListener('pointerleave', resumeOrbitControls);
+            element.addEventListener('wheel', (event) => {
+                event.stopPropagation();
+            }, { passive: true });
+        });
+
+        function getChannelKey(type = activeType, index = activeIndex) {
+            return `${type}:${index}`;
+        }
+
+        function makeChannelRef(type, index, name = '') {
+            return { type, index, name };
+        }
+
+        function sameChannel(a, b) {
+            return a && b && a.type === b.type && a.index === b.index;
+        }
+
+        function getSelectedChannels() {
+            if(activeIndex === -1) return [];
+            if(!selectedChannels.length) return [makeChannelRef(activeType, activeIndex)];
+            return selectedChannels;
+        }
+
+        function getJointIndexByName(name) {
+            return motionData?.joint_names?.indexOf(name) ?? -1;
+        }
+
+        function updatePointerFromEvent(event) {
+            const rect = renderer.domElement.getBoundingClientRect();
+            pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+            pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+        }
+
+        function debugLog(tag, extra = {}) {
+            const payload = {
+                tag,
+                selectedPartName,
+                lockedPartCount: lockedParts.size,
+                hasMotionData: !!motionData,
+                ...extra,
+            };
+            console.log('[motion-editor]', payload);
+            fetch('/debug_log', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            }).catch(() => {});
+        }
+
+        function describeEventTarget(event) {
+            const target = event?.target;
+            if(!target) return 'none';
+            const id = target.id ? `#${target.id}` : '';
+            const className = typeof target.className === 'string' && target.className
+                ? `.${target.className.trim().replace(/\s+/g, '.')}`
+                : '';
+            return `${target.tagName || 'unknown'}${id}${className}`;
+        }
+
+        function isPointInsideElement(event, element) {
+            if(!event || !element) return false;
+            const rect = element.getBoundingClientRect();
+            return event.clientX >= rect.left
+                && event.clientX <= rect.right
+                && event.clientY >= rect.top
+                && event.clientY <= rect.bottom;
+        }
+
+        function gatherNamedLinks(rootNode) {
+            const linkNames = new Set();
+            rootNode.traverse((node) => {
+                if(typeof node.name === 'string' && (node.name.endsWith('_link') || node.name === 'pelvis' || node.name.includes('head'))) {
+                    linkNames.add(node.name);
+                }
+            });
+            return linkNames;
+        }
+
+        function tagLinkSubtree(node, currentLinkName, linkNames) {
+            if(!node) return;
+            const nextLinkName = linkNames.has(node.name) ? node.name : currentLinkName;
+            if(nextLinkName) {
+                nodeToLinkName.set(node, nextLinkName);
+                if(!linkObjectsByName.has(nextLinkName)) linkObjectsByName.set(nextLinkName, node);
+            }
+            node.children.forEach((child) => tagLinkSubtree(child, nextLinkName, linkNames));
+        }
+
+        function buildJointChainForLink(linkObject) {
+            const chain = [];
+            let node = linkObject;
+            while(node) {
+                if(node.name && jointsMap[node.name]) chain.push(node.name);
+                node = node.parent;
+            }
+            return chain.reverse().filter((jointName) => getJointIndexByName(jointName) >= 0);
+        }
+
+        function isRootMovablePart(partName) {
+            return partName === 'pelvis' || partName === 'base_link' || partName === 'world';
+        }
+
+        function getRootPartName() {
+            if(endEffectors.has('pelvis')) return 'pelvis';
+            if(endEffectors.has('base_link')) return 'base_link';
+            if(endEffectors.has('world')) return 'world';
+            return null;
+        }
+
+        function isRootUnlocked() {
+            const rootPartName = getRootPartName();
+            return !!rootPartName && explicitlyUnlockedParts.has(rootPartName) && !lockedParts.has(rootPartName);
+        }
+
+        function getBaseEulerForFrame(frame) {
+            const q = motionData?.base_quat_w?.[frame];
+            if(!q) return new THREE.Euler(0, 0, 0, 'XYZ');
+            const quat = new THREE.Quaternion(q[1], q[2], q[3], q[0]);
+            return new THREE.Euler().setFromQuaternion(quat, 'XYZ');
+        }
+
+        function setBaseEulerForFrame(frame, euler) {
+            if(!motionData) return;
+            const quat = new THREE.Quaternion().setFromEuler(euler);
+            motionData.base_quat_w[frame] = [quat.w, quat.x, quat.y, quat.z];
+        }
+
+        function ensureLockedPartEntry(partName) {
+            let entry = lockedParts.get(partName);
+            if(!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+                entry = { posesByFrame: {} };
+                lockedParts.set(partName, entry);
+            }
+            if(!entry.posesByFrame || typeof entry.posesByFrame !== 'object') {
+                entry.posesByFrame = {};
+            }
+            return entry;
+        }
+
+        function storeLockedPoseForFrame(partName, frame, pose) {
+            const entry = ensureLockedPartEntry(partName);
+            entry.posesByFrame[String(frame)] = {
+                position: pose.position.toArray(),
+                quaternion: pose.quaternion.toArray(),
+            };
+            return entry;
+        }
+
+        function captureCurrentPartPoseAsLock(partName) {
+            const pose = getPartWorldPose(partName);
+            if(!pose) return false;
+            storeLockedPoseForFrame(partName, currentFrame, pose);
+            return true;
+        }
+
+        function ensureDefaultRootLock(frame = currentFrame) {
+            const rootPartName = getRootPartName();
+            if(!rootPartName || lockedParts.has(rootPartName) || explicitlyUnlockedParts.has(rootPartName)) return false;
+            if(typeof frame === 'number' && motionData) applyMotionFrameToRobot(frame);
+            const locked = captureCurrentPartPoseAsLock(rootPartName);
+            if(locked) debugLog('root_locked_by_default', { partName: rootPartName, frame });
+            refreshPartSelectionUI();
+            return locked;
+        }
+
+        function rebuildLinkMetadata() {
+            nodeToLinkName = new WeakMap();
+            linkObjectsByName = new Map();
+            endEffectors = new Map();
+            if(!robot) return;
+
+            const linkNames = gatherNamedLinks(robot);
+            tagLinkSubtree(robot, null, linkNames);
+            Array.from(linkNames)
+                .sort((a, b) => a.localeCompare(b))
+                .forEach((linkName) => {
+                    const linkObject = linkObjectsByName.get(linkName);
+                    if(!linkObject) return;
+                    const chain = buildJointChainForLink(linkObject);
+                    endEffectors.set(linkName, {
+                        partName: linkName,
+                        label: linkName.replace(/_/g, ' ').replace(/\b\w/g, (x) => x.toUpperCase()),
+                        linkName,
+                        linkObject,
+                        chain,
+                    });
+                });
+        }
+
+        function pickLinkNameFromEvent(event) {
+            if(!robot) return null;
+            updatePointerFromEvent(event);
+            raycaster.setFromCamera(pointer, camera);
+            const hits = raycaster.intersectObject(robot, true);
+            for(const hit of hits) {
+                let node = hit.object;
+                while(node) {
+                    const linkName = nodeToLinkName.get(node);
+                    if(linkName && endEffectors.has(linkName)) return linkName;
+                    node = node.parent;
+                }
+            }
+            return null;
+        }
+
+        function getPartByLinkName(linkName) {
+            return endEffectors.get(linkName) || null;
+        }
+
+        function getMovablePartByLinkName(linkName) {
+            let meta = getPartByLinkName(linkName);
+            if(meta?.chain?.length) return meta;
+
+            let node = linkObjectsByName.get(linkName)?.parent || null;
+            while(node) {
+                const ancestorLinkName = nodeToLinkName.get(node);
+                if(ancestorLinkName) {
+                    meta = getPartByLinkName(ancestorLinkName);
+                    if(meta?.chain?.length) return meta;
+                }
+                node = node.parent;
+            }
+            return getPartByLinkName(linkName);
+        }
+
+        function selectPart(partName, { syncTransform = true } = {}) {
+            if(!endEffectors.has(partName)) return false;
+            selectedPartName = partName;
+            refreshPartSelectionUI();
+            if(syncTransform) syncTransformTargetToPart(partName);
+            const meta = endEffectors.get(partName);
+            const canMove = !!meta?.chain?.length || isRootMovablePart(partName);
+            setConstraintWarning(canMove ? '' : `'${meta?.label || partName}' can be selected, but it has no movable parent joint chain in this editor.`);
+            transformControls.visible = true;
+            transformControls.enabled = canMove;
+            debugLog('select_part', { partName, canMove, chainLength: meta?.chain?.length || 0 });
+            return true;
+        }
+
+        function getChannelsForPart(partName) {
+            if(!motionData) return [];
+            if(isRootMovablePart(partName)) {
+                return [
+                    makeChannelRef('pos', 0, 'Base X'),
+                    makeChannelRef('pos', 1, 'Base Y'),
+                    makeChannelRef('pos', 2, 'Base Z'),
+                    makeChannelRef('rot', 0, 'Roll'),
+                    makeChannelRef('rot', 1, 'Pitch'),
+                    makeChannelRef('rot', 2, 'Yaw'),
+                ];
+            }
+
+            const meta = endEffectors.get(partName);
+            if(!meta?.chain?.length) return [];
+            return meta.chain
+                .map((jointName) => {
+                    const jointIndex = getJointIndexByName(jointName);
+                    if(jointIndex < 0) return null;
+                    return makeChannelRef('joint', jointIndex, jointName);
+                })
+                .filter(Boolean);
+        }
+
+        function selectChannelsForPart(partName, { markKeyframe = false } = {}) {
+            const channels = getChannelsForPart(partName);
+            if(!channels.length) return false;
+            selectedChannels = channels;
+            activeType = channels[0].type;
+            activeIndex = channels[0].index;
+            refreshChannelSelectionUI();
+            if(markKeyframe) {
+                channels.forEach((channel) => {
+                    getChannelKeyframes(channel.type, channel.index).add(currentFrame);
+                });
+            }
+            debugLog('select_channels_for_part', {
+                partName,
+                channelCount: channels.length,
+                markKeyframe,
+            });
+            return true;
+        }
+
+        function getEditableSelectedChannels() {
+            return getSelectedChannels();
+        }
+
+        function ensureEditableSelection() {
+            return getEditableSelectedChannels();
+        }
+
+        function selectionIsJointOnly() {
+            const channels = getSelectedChannels();
+            return channels.length > 0 && channels.every((channel) => channel.type === 'joint');
+        }
+
+        function getPartWorldPose(partName) {
+            const meta = endEffectors.get(partName);
+            if(!meta) return null;
+            robot.updateMatrixWorld(true);
+            return {
+                position: meta.linkObject.getWorldPosition(new THREE.Vector3()),
+                quaternion: meta.linkObject.getWorldQuaternion(new THREE.Quaternion()),
+            };
+        }
+
+        function setConstraintWarning(message = '') {
+            constraintWarning = message;
+            const baseStatus = document.getElementById('statusMsg').dataset.baseStatus || 'No motion loaded';
+            document.getElementById('statusMsg').innerText = message ? `${baseStatus} | ${message}` : baseStatus;
+        }
+
+        function syncTransformTargetToPart(partName) {
+            const pose = getPartWorldPose(partName);
+            if(!pose) return;
+            suppressTransformEvent = true;
+            ikTargetObject.position.copy(pose.position);
+            ikTargetObject.quaternion.copy(pose.quaternion);
+            ikTargetObject.visible = true;
+            transformControls.attach(ikTargetObject);
+            transformControls.setMode('translate');
+            suppressTransformEvent = false;
+        }
+
+        function applyRootTargetToFrame(frame, position, quaternion = null) {
+            if(!motionData) return;
+            motionData.base_pos_w[frame] = [position.x, position.y, position.z];
+            if(quaternion) {
+                motionData.base_quat_w[frame] = [quaternion.w, quaternion.x, quaternion.y, quaternion.z];
+            }
+        }
+
+        function getLockedPose(partName, frame = currentFrame, { captureIfMissing = false } = {}) {
+            const entry = lockedParts.get(partName);
+            if(!entry) return null;
+            const pose = entry?.posesByFrame?.[String(frame)];
+            if(!pose && captureIfMissing) {
+                const currentPose = getPartWorldPose(partName);
+                if(!currentPose) return null;
+                storeLockedPoseForFrame(partName, frame, currentPose);
+                return currentPose;
+            }
+            if(!pose) return null;
+            return {
+                position: new THREE.Vector3().fromArray(pose.position),
+                quaternion: new THREE.Quaternion().fromArray(pose.quaternion),
+            };
+        }
+
+        function enforceLockedRootOnFrame(frame) {
+            const rootPartName = getRootPartName();
+            if(!rootPartName || !lockedParts.has(rootPartName)) return false;
+            const rootPose = getLockedPose(rootPartName, frame, { captureIfMissing: true });
+            if(!rootPose) return false;
+            applyRootTargetToFrame(frame, rootPose.position, rootPose.quaternion);
+            applyMotionFrameToRobot(frame);
+            return true;
+        }
+
+        function refreshPartSelectionUI() {
+            partItemsByName.forEach((el, partName) => {
+                el.classList.toggle('active', selectedPartName === partName);
+                el.classList.toggle('locked', lockedParts.has(partName));
+                const baseLabel = el.dataset.label || partName;
+                el.innerText = lockedParts.has(partName) ? `Lock | ${baseLabel}` : baseLabel;
+            });
+            document.getElementById('lockPartBtn').innerText = selectedPartName ? 'Lock Part' : 'Lock Part';
+            document.getElementById('unlockPartBtn').innerText = lockedParts.size
+                ? `Unlock Part (${lockedParts.size})`
+                : 'Unlock Part';
+
+            const statusEl = document.getElementById('partStatusMsg');
+            if(!selectedPartName || !endEffectors.has(selectedPartName)) {
+                statusEl.innerText = lockedParts.size
+                    ? `${lockedParts.size} part${lockedParts.size === 1 ? '' : 's'} locked`
+                    : 'No part selected';
+                return;
+            }
+
+            const meta = endEffectors.get(selectedPartName);
+            const chainCount = meta?.chain?.length || 0;
+            const lockState = lockedParts.has(selectedPartName) ? 'locked' : 'unlocked';
+            statusEl.innerText = `${meta?.label || selectedPartName} | ${lockState} | ${chainCount} joint${chainCount === 1 ? '' : 's'} in chain`;
+            partItemsByName.get(selectedPartName)?.scrollIntoView({ block: 'nearest' });
+            refreshLockedPartHelpers();
+        }
+
+        function rebuildPartListUI() {
+            const container = document.getElementById('partListContainer');
+            container.innerHTML = '';
+            partItemsByName.clear();
+            for(const [partName, meta] of endEffectors.entries()) {
+                const item = document.createElement('div');
+                item.className = 'part-item';
+                item.dataset.label = meta.label;
+                item.innerText = meta.label;
+                item.onclick = () => {
+                    selectPart(partName);
+                    drawCurve();
+                };
+                container.appendChild(item);
+                partItemsByName.set(partName, item);
+            }
+            refreshPartSelectionUI();
+        }
+
+        function lockSelectedPart() {
+            if(!selectedPartName) {
+                document.getElementById('partStatusMsg').innerText = 'Select a part first';
+                debugLog('lock_part_skipped', { reason: 'no_selected_part' });
+                return;
+            }
+            document.getElementById('partStatusMsg').innerText = `Locking ${selectedPartName}...`;
+            debugLog('lock_part_clicked', { partName: selectedPartName });
+            const pose = getPartWorldPose(selectedPartName);
+            if(!pose) {
+                document.getElementById('partStatusMsg').innerText = `Failed to lock ${selectedPartName}: pose unavailable`;
+                debugLog('lock_part_failed', { partName: selectedPartName, reason: 'pose_unavailable' });
+                return;
+            }
+            const meta = endEffectors.get(selectedPartName);
+            if(meta && !meta.chain.length) {
+                setConstraintWarning(`'${meta.label}' can be selected, but it has no movable parent joint chain in this editor.`);
+            }
+            explicitlyUnlockedParts.delete(selectedPartName);
+            storeLockedPoseForFrame(selectedPartName, currentFrame, pose);
+            setConstraintWarning('');
+            solveConstraintsForFrame(currentFrame);
+            update3DRobot(currentFrame);
+            refreshPartSelectionUI();
+            drawCurve();
+            document.getElementById('partStatusMsg').innerText = `Locked ${meta?.label || selectedPartName} | ${lockedParts.size} total`;
+            debugLog('lock_part_success', {
+                partName: selectedPartName,
+                chainLength: meta?.chain?.length || 0,
+                lockedPartCount: lockedParts.size,
+            });
+        }
+
+        function unlockSelectedPart() {
+            if(!selectedPartName) {
+                document.getElementById('partStatusMsg').innerText = lockedParts.size
+                    ? `${lockedParts.size} part${lockedParts.size === 1 ? '' : 's'} locked`
+                    : 'No part selected';
+                debugLog('unlock_part_skipped', { reason: 'no_selected_part' });
+                return;
+            }
+            const meta = endEffectors.get(selectedPartName);
+            lockedParts.delete(selectedPartName);
+            explicitlyUnlockedParts.add(selectedPartName);
+            refreshPartSelectionUI();
+            setConstraintWarning('');
+            update3DRobot(currentFrame);
+            drawCurve();
+            document.getElementById('partStatusMsg').innerText = `Unlocked ${meta?.label || selectedPartName} | ${lockedParts.size} remaining`;
+            debugLog('unlock_part_success', {
+                partName: selectedPartName,
+                lockedPartCount: lockedParts.size,
+            });
+        }
+
+        function handleLockPartAction(source, event = null) {
+            if(event) {
+                event.preventDefault();
+                event.stopPropagation();
+            }
+            debugLog('lock_part_ui_action', { source });
+            lockSelectedPart();
+        }
+
+        function handleUnlockPartAction(source, event = null) {
+            if(event) {
+                event.preventDefault();
+                event.stopPropagation();
+            }
+            debugLog('unlock_part_ui_action', { source });
+            unlockSelectedPart();
+        }
+
+        function getJointLimitBounds(jointName) {
+            const joint = jointsMap[jointName];
+            const lower = Number.isFinite(joint?.limit?.lower) ? joint.limit.lower : -Infinity;
+            const upper = Number.isFinite(joint?.limit?.upper) ? joint.limit.upper : Infinity;
+            return { lower, upper };
+        }
+
+        function quaternionErrorVector(current, target) {
+            const delta = target.clone().multiply(current.clone().invert());
+            if(delta.w < 0) delta.set(-delta.x, -delta.y, -delta.z, -delta.w);
+            const angle = 2 * Math.acos(THREE.MathUtils.clamp(delta.w, -1, 1));
+            const s = Math.sqrt(Math.max(1 - delta.w * delta.w, 1e-8));
+            const axis = s < 1e-4 ? new THREE.Vector3(0, 0, 0) : new THREE.Vector3(delta.x / s, delta.y / s, delta.z / s);
+            return axis.multiplyScalar(angle);
+        }
+
+        function poseErrorVector(linkObject, targetPos, targetQuat, includeRotation = true) {
+            robot.updateMatrixWorld(true);
+            const position = linkObject.getWorldPosition(tempVecA.clone());
+            const quaternion = linkObject.getWorldQuaternion(tempQuatA.clone());
+            const posError = targetPos.clone().sub(position).multiplyScalar(IK_POSITION_WEIGHT);
+            if(!includeRotation) {
+                return [posError.x, posError.y, posError.z];
+            }
+            const rotError = quaternionErrorVector(quaternion, targetQuat).multiplyScalar(IK_ROTATION_WEIGHT);
+            return [posError.x, posError.y, posError.z, rotError.x, rotError.y, rotError.z];
+        }
+
+        function vectorNorm(values) {
+            return Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
+        }
+
+        function invertMatrix(matrix) {
+            const n = matrix.length;
+            const aug = matrix.map((row, i) => [...row, ...Array.from({ length: n }, (_, j) => (i === j ? 1 : 0))]);
+            for(let col = 0; col < n; col++) {
+                let pivot = col;
+                for(let row = col + 1; row < n; row++) {
+                    if(Math.abs(aug[row][col]) > Math.abs(aug[pivot][col])) pivot = row;
+                }
+                if(Math.abs(aug[pivot][col]) < 1e-10) return null;
+                if(pivot !== col) [aug[col], aug[pivot]] = [aug[pivot], aug[col]];
+                const pivotValue = aug[col][col];
+                for(let j = 0; j < 2 * n; j++) aug[col][j] /= pivotValue;
+                for(let row = 0; row < n; row++) {
+                    if(row === col) continue;
+                    const factor = aug[row][col];
+                    for(let j = 0; j < 2 * n; j++) aug[row][j] -= factor * aug[col][j];
+                }
+            }
+            return aug.map((row) => row.slice(n));
+        }
+
+        function solveLinearSystemDLS(jacobian, error) {
+            const rows = jacobian.length;
+            const cols = jacobian[0]?.length || 0;
+            const jjt = Array.from({ length: rows }, () => Array(rows).fill(0));
+            for(let r = 0; r < rows; r++) {
+                for(let c = 0; c < rows; c++) {
+                    let sum = 0;
+                    for(let k = 0; k < cols; k++) sum += jacobian[r][k] * jacobian[c][k];
+                    jjt[r][c] = sum + (r === c ? IK_DAMPING * IK_DAMPING : 0);
+                }
+            }
+            const inv = invertMatrix(jjt);
+            if(!inv) return Array(cols).fill(0);
+            const temp = inv.map((row) => row.reduce((sum, value, i) => sum + value * error[i], 0));
+            return Array.from({ length: cols }, (_, col) =>
+                jacobian.reduce((sum, row, r) => sum + row[col] * temp[r], 0),
+            );
+        }
+
+        function applyMotionFrameToRobot(frame) {
+            if(!robot || !motionData) return;
+            const p = motionData.base_pos_w?.[frame];
+            if(p) robot.position.set(p[0], p[1], p[2]);
+            const q = motionData.base_quat_w?.[frame];
+            if(q) robot.quaternion.set(q[1], q[2], q[3], q[0]);
+            const val = motionData.joint_pos?.[frame] || [];
+            motionData.joint_names.forEach((name, index) => {
+                if(jointsMap[name]) jointsMap[name].setJointValue(val[index]);
+            });
+            robot.updateMatrixWorld(true);
+        }
+
+        function getSolveVariableDescriptors(frame, partName) {
+            const meta = endEffectors.get(partName);
+            const descriptors = [];
+            if(isRootUnlocked() && !isRootMovablePart(partName)) {
+                descriptors.push(
+                    { type: 'base_pos', index: 0, name: 'base_pos_x' },
+                    { type: 'base_pos', index: 1, name: 'base_pos_y' },
+                    { type: 'base_pos', index: 2, name: 'base_pos_z' },
+                    { type: 'base_rot', index: 0, name: 'base_rot_x' },
+                    { type: 'base_rot', index: 1, name: 'base_rot_y' },
+                    { type: 'base_rot', index: 2, name: 'base_rot_z' },
+                );
+            }
+            (meta?.chain || []).forEach((jointName) => {
+                descriptors.push({
+                    type: 'joint',
+                    name: jointName,
+                    jointName,
+                    jointIndex: getJointIndexByName(jointName),
+                });
+            });
+            return descriptors;
+        }
+
+        function getSolveVariableValue(frame, descriptor) {
+            if(descriptor.type === 'joint') return motionData.joint_pos[frame][descriptor.jointIndex];
+            if(descriptor.type === 'base_pos') return motionData.base_pos_w[frame][descriptor.index];
+            if(descriptor.type === 'base_rot') return [getBaseEulerForFrame(frame).x, getBaseEulerForFrame(frame).y, getBaseEulerForFrame(frame).z][descriptor.index];
+            return 0;
+        }
+
+        function setSolveVariableValue(frame, descriptor, value) {
+            if(descriptor.type === 'joint') {
+                motionData.joint_pos[frame][descriptor.jointIndex] = value;
+                return;
+            }
+            if(descriptor.type === 'base_pos') {
+                motionData.base_pos_w[frame][descriptor.index] = value;
+                return;
+            }
+            if(descriptor.type === 'base_rot') {
+                const euler = getBaseEulerForFrame(frame);
+                if(descriptor.index === 0) euler.x = value;
+                if(descriptor.index === 1) euler.y = value;
+                if(descriptor.index === 2) euler.z = value;
+                setBaseEulerForFrame(frame, euler);
+            }
+        }
+
+        function solveIKForTarget(frame, partName, targetPos, targetQuat, { includeRotation = true } = {}) {
+            const meta = endEffectors.get(partName);
+            if(!meta) return true;
+            if(isRootMovablePart(partName)) {
+                applyRootTargetToFrame(frame, targetPos, targetQuat);
+                applyMotionFrameToRobot(frame);
+                return true;
+            }
+            const variables = getSolveVariableDescriptors(frame, partName).filter((descriptor) => (
+                descriptor.type !== 'joint' || descriptor.jointIndex >= 0
+            ));
+            if(!variables.length) return true;
+            applyMotionFrameToRobot(frame);
+
+            for(let iter = 0; iter < IK_MAX_ITERATIONS; iter++) {
+                const error = poseErrorVector(meta.linkObject, targetPos, targetQuat, includeRotation);
+                if(vectorNorm(error) < IK_EPSILON) return true;
+
+                const jacobian = Array.from({ length: error.length }, () => Array(variables.length).fill(0));
+                for(let col = 0; col < variables.length; col++) {
+                    const descriptor = variables[col];
+                    const baseValue = getSolveVariableValue(frame, descriptor);
+                    setSolveVariableValue(frame, descriptor, baseValue + 1e-3);
+                    applyMotionFrameToRobot(frame);
+                    const perturbed = poseErrorVector(meta.linkObject, targetPos, targetQuat, includeRotation);
+                    for(let row = 0; row < error.length; row++) {
+                        jacobian[row][col] = (error[row] - perturbed[row]) / 1e-3;
+                    }
+                    setSolveVariableValue(frame, descriptor, baseValue);
+                    applyMotionFrameToRobot(frame);
+                }
+
+                const delta = solveLinearSystemDLS(jacobian, error);
+                for(let col = 0; col < variables.length; col++) {
+                    const descriptor = variables[col];
+                    const step = THREE.MathUtils.clamp(delta[col], -IK_STEP_LIMIT, IK_STEP_LIMIT);
+                    const nextValue = getSolveVariableValue(frame, descriptor) + step;
+                    if(descriptor.type === 'joint') {
+                        const bounds = getJointLimitBounds(descriptor.jointName);
+                        setSolveVariableValue(frame, descriptor, THREE.MathUtils.clamp(nextValue, bounds.lower, bounds.upper));
+                    } else {
+                        setSolveVariableValue(frame, descriptor, nextValue);
+                    }
+                }
+                applyMotionFrameToRobot(frame);
+            }
+
+            const finalError = poseErrorVector(meta.linkObject, targetPos, targetQuat, includeRotation);
+            return vectorNorm(finalError) < 0.08;
+        }
+
+        function refreshLockedPartHelpers() {
+            lockedPartHelperGroup.clear();
+            if(!robot) return;
+            for(const [partName] of lockedParts.entries()) {
+                const pose = getLockedPose(partName, currentFrame, { captureIfMissing: true });
+                if(!pose) continue;
+                const helper = new THREE.Mesh(
+                    new THREE.SphereGeometry(0.03, 12, 12),
+                    new THREE.MeshBasicMaterial({ color: partName === selectedPartName ? 0xffaa00 : 0x00d084 })
+                );
+                helper.position.copy(pose.position);
+                lockedPartHelperGroup.add(helper);
+            }
+        }
+
+        function solveConstraintsForFrame(frame, activePartName = null, activePose = null) {
+            if(!robot || !motionData) return true;
+            const rootPartName = getRootPartName();
+            const shouldHardLockRoot = !!rootPartName && activePartName !== rootPartName && lockedParts.has(rootPartName);
+            if(shouldHardLockRoot) enforceLockedRootOnFrame(frame);
+            const targets = [];
+            if(activePartName && activePose) targets.push([activePartName, activePose]);
+            for(const [partName] of lockedParts.entries()) {
+                if(partName === activePartName) continue;
+                if(shouldHardLockRoot && partName === rootPartName) continue;
+                const pose = getLockedPose(partName, frame, { captureIfMissing: true });
+                if(!pose) continue;
+                targets.push([partName, {
+                    position: pose.position.clone(),
+                    quaternion: pose.quaternion.clone(),
+                }]);
+            }
+            if(!targets.length) return true;
+
+            let allSatisfied = true;
+            for(let pass = 0; pass < 3; pass++) {
+                if(shouldHardLockRoot) enforceLockedRootOnFrame(frame);
+                for(let index = 0; index < targets.length; index++) {
+                    const [partName, pose] = targets[index];
+                    const ok = solveIKForTarget(
+                        frame,
+                        partName,
+                        pose.position.clone(),
+                        pose.quaternion.clone(),
+                        { includeRotation: index === 0 && partName === activePartName }
+                    );
+                    allSatisfied = allSatisfied && ok;
+                    if(shouldHardLockRoot) enforceLockedRootOnFrame(frame);
+                }
+            }
+            if(shouldHardLockRoot) enforceLockedRootOnFrame(frame);
+            setConstraintWarning(allSatisfied ? '' : 'Constraints not fully satisfied');
+            return allSatisfied;
+        }
+
+        function solveConstraintsForFrames(frames) {
+            if(!lockedParts.size) return;
+            const uniqueFrames = Array.from(new Set(frames)).filter((frame) => frame >= 0 && frame < motionData.num_frames);
+            uniqueFrames.forEach((frame) => solveConstraintsForFrame(frame));
+        }
+
+        function beginCtrlPartDrag(event) {
+            if(!selectedPartName || !motionData) return false;
+            if(!isRootMovablePart(selectedPartName)) ensureDefaultRootLock(currentFrame);
+            const meta = endEffectors.get(selectedPartName);
+            if(!meta || (!meta.chain.length && !isRootMovablePart(selectedPartName))) {
+                setConstraintWarning(`'${meta?.label || selectedPartName}' cannot be moved yet because it has no movable parent joint chain.`);
+                refreshPartSelectionUI();
+                return false;
+            }
+            selectChannelsForPart(selectedPartName, { markKeyframe: true });
+            drawCurve();
+            if(!transformControls.object) syncTransformTargetToPart(selectedPartName);
+            pushUndoState();
+            updatePointerFromEvent(event);
+            raycaster.setFromCamera(pointer, camera);
+            camera.getWorldDirection(tempVecA);
+            dragPlane.setFromNormalAndCoplanarPoint(tempVecA, ikTargetObject.position);
+            if(!raycaster.ray.intersectPlane(dragPlane, dragIntersection)) return false;
+            dragOffset.copy(ikTargetObject.position).sub(dragIntersection);
+            isCtrlDraggingPart = true;
+            controls.enabled = false;
+            renderer.domElement.style.cursor = 'move';
+            document.getElementById('partStatusMsg').innerText = `Dragging ${meta.label} (Ctrl + drag)`;
+            event.preventDefault();
+            event.stopPropagation();
+            return true;
+        }
+
+        function updateCtrlPartDrag(event) {
+            if(!isCtrlDraggingPart || !selectedPartName) return;
+            updatePointerFromEvent(event);
+            raycaster.setFromCamera(pointer, camera);
+            if(!raycaster.ray.intersectPlane(dragPlane, dragIntersection)) return;
+            suppressTransformEvent = true;
+            ikTargetObject.position.copy(dragIntersection).add(dragOffset);
+            suppressTransformEvent = false;
+            const activePose = {
+                position: ikTargetObject.position.clone(),
+                quaternion: ikTargetObject.quaternion.clone(),
+            };
+            if(isRootMovablePart(selectedPartName)) {
+                applyRootTargetToFrame(currentFrame, activePose.position, activePose.quaternion);
+            } else {
+                solveConstraintsForFrame(currentFrame, selectedPartName, activePose);
+            }
+            update3DRobot(currentFrame);
+            drawCurve();
+            event.preventDefault();
+            event.stopPropagation();
+        }
+
+        function endCtrlPartDrag() {
+            if(!isCtrlDraggingPart) return;
+            isCtrlDraggingPart = false;
+            controls.enabled = true;
+            renderer.domElement.style.cursor = '';
+            refreshPartSelectionUI();
+        }
+
+        function applyDeltaToSelection(frame, delta) {
+            const channels = getEditableSelectedChannels();
+            for(const channel of channels) {
+                const current = getChannelValueFor(channel.type, channel.index, frame);
+                setChannelValueFor(channel.type, channel.index, frame, current + delta);
+                getChannelKeyframes(channel.type, channel.index).add(frame);
+            }
+        }
+
+        function applyToSelectedChannels(fn) {
+            const channels = getSelectedChannels();
+            for(const channel of channels) fn(channel);
+        }
+
+        function getChannelKeyframes(type = activeType, index = activeIndex) {
+            const key = getChannelKey(type, index);
+            if(!keyframesByChannel[key]) keyframesByChannel[key] = new Set();
+            return keyframesByChannel[key];
+        }
+
+        function sortKeyframes(type = activeType, index = activeIndex) {
+            return Array.from(getChannelKeyframes(type, index)).sort((a, b) => a - b);
+        }
+
+        function getDisplayFrames() {
+            if(!motionData) return [];
+            if(!keyframesOnlyView) return Array.from({ length: motionData.num_frames }, (_, i) => i);
+
+            const frames = new Set(sortKeyframes());
+            frames.add(currentFrame);
+            if(hoverIndex !== -1) frames.add(hoverIndex);
+            return Array.from(frames).sort((a, b) => a - b);
+        }
+
+        function toggleKeyframe(frame = currentFrame, type = activeType, index = activeIndex) {
+            if(!motionData || index === -1) return false;
+            const keys = getChannelKeyframes(type, index);
+            if(keys.has(frame)) {
+                keys.delete(frame);
+                return false;
+            }
+            keys.add(frame);
+            return true;
+        }
+
+        function toggleKeyframeForSelection(frame = currentFrame) {
+            const channels = getSelectedChannels();
+            if(!channels.length) return;
+            const shouldAdd = channels.some(channel => !getChannelKeyframes(channel.type, channel.index).has(frame));
+            for(const channel of channels) {
+                const keys = getChannelKeyframes(channel.type, channel.index);
+                if(shouldAdd) keys.add(frame);
+                else keys.delete(frame);
+            }
+        }
+
+        function findAdjacentKeyframes(frame = currentFrame, type = activeType, index = activeIndex) {
+            const keys = sortKeyframes(type, index);
+            let prev = null;
+            let next = null;
+            for(const keyFrame of keys) {
+                if(keyFrame < frame) prev = keyFrame;
+                if(keyFrame > frame) {
+                    next = keyFrame;
+                    break;
+                }
+            }
+            return { prev, next, keys };
+        }
+
+        function getKeyframeValue(keys, position, fallbackFrame) {
+            const frame = position >= 0 && position < keys.length ? keys[position] : fallbackFrame;
+            return getChannelValue(frame);
+        }
+
+        function catmullRom(p0, p1, p2, p3, t) {
+            const t2 = t * t;
+            const t3 = t2 * t;
+            return 0.5 * (
+                (2 * p1) +
+                (-p0 + p2) * t +
+                (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+                (-p0 + 3 * p1 - 3 * p2 + p3) * t3
+            );
+        }
+
+        function jumpToKeyframe(direction) {
+            if(!motionData || activeIndex === -1) return;
+            const keys = sortKeyframes();
+            if(!keys.length) return;
+
+            if(direction < 0) {
+                for(let i = keys.length - 1; i >= 0; i--) {
+                    if(keys[i] < currentFrame) {
+                        update3DRobot(keys[i]);
+                        drawCurve();
+                        return;
+                    }
+                }
+                update3DRobot(keys[0]);
+                drawCurve();
+                return;
+            }
+
+            for(let i = 0; i < keys.length; i++) {
+                if(keys[i] > currentFrame) {
+                    update3DRobot(keys[i]);
+                    drawCurve();
+                    return;
+                }
+            }
+            update3DRobot(keys[keys.length - 1]);
+            drawCurve();
+        }
+
+        function interpolateBetweenKeys() {
+            if(!motionData || activeIndex === -1) return;
+            const editableChannels = ensureEditableSelection('interpolate');
+            if(!editableChannels.length) return;
+            const { prev, next, keys } = findAdjacentKeyframes();
+            if(prev === null || next === null || next - prev < 2) {
+                alert('Need a previous and next keyframe on this channel.');
+                return;
+            }
+            pushUndoState();
+
+            editableChannels.forEach((channel) => {
+                const selectedKeys = sortKeyframes(channel.type, channel.index);
+                const selectedPrev = selectedKeys.filter(k => k < currentFrame).at(-1) ?? prev;
+                const selectedNext = selectedKeys.find(k => k > currentFrame) ?? next;
+                if(selectedPrev === null || selectedNext === undefined || selectedNext - selectedPrev < 2) return;
+
+                const startVal = getChannelValueFor(channel.type, channel.index, selectedPrev);
+                const endVal = getChannelValueFor(channel.type, channel.index, selectedNext);
+                const selectedPrevIndex = selectedKeys.indexOf(selectedPrev);
+                const selectedNextIndex = selectedKeys.indexOf(selectedNext);
+                const beforeFrame = selectedPrevIndex > 0 ? selectedKeys[selectedPrevIndex - 1] : selectedPrev;
+                const afterFrame = selectedNextIndex >= 0 && selectedNextIndex < selectedKeys.length - 1 ? selectedKeys[selectedNextIndex + 1] : selectedNext;
+                const beforeVal = getChannelValueFor(channel.type, channel.index, beforeFrame);
+                const afterVal = getChannelValueFor(channel.type, channel.index, afterFrame);
+                const span = selectedNext - selectedPrev;
+
+                for(let frame = selectedPrev + 1; frame < selectedNext; frame++) {
+                    const t = (frame - selectedPrev) / span;
+                    const interpolated = interpolationMode === 'catmull'
+                        ? catmullRom(beforeVal, startVal, endVal, afterVal, t)
+                        : startVal + (endVal - startVal) * t;
+                    setChannelValueFor(channel.type, channel.index, frame, interpolated);
+                }
+                getChannelKeyframes(channel.type, channel.index).add(selectedPrev);
+                getChannelKeyframes(channel.type, channel.index).add(selectedNext);
+            });
+            update3DRobot(currentFrame);
+            drawCurve();
+        }
+
+        function smoothAroundCurrentKeyframe() {
+            if(!motionData || activeIndex === -1) return;
+            const editableChannels = ensureEditableSelection('smooth');
+            if(!editableChannels.length) return;
+
+            for(const channel of editableChannels) {
+                const keys = sortKeyframes(channel.type, channel.index);
+                if(!keys.includes(currentFrame)) {
+                    alert(`Current frame must be a keyframe for ${channel.name || `${channel.type}:${channel.index}`}.`);
+                    return;
+                }
+
+                const currentKeyIndex = keys.indexOf(currentFrame);
+                if(currentKeyIndex <= 0 || currentKeyIndex >= keys.length - 1) {
+                    alert(`Need a previous and next keyframe around the current frame for ${channel.name || `${channel.type}:${channel.index}`}.`);
+                    return;
+                }
+
+                if(keys[currentKeyIndex + 1] - keys[currentKeyIndex - 1] < 3) {
+                    alert(`Not enough frames between neighboring keyframes to smooth ${channel.name || `${channel.type}:${channel.index}`}.`);
+                    return;
+                }
+            }
+
+            pushUndoState();
+
+            const affectedFrames = [];
+            editableChannels.forEach((channel) => {
+                const keys = sortKeyframes(channel.type, channel.index);
+                const currentKeyIndex = keys.indexOf(currentFrame);
+                const startFrame = keys[currentKeyIndex - 1];
+                const endFrame = keys[currentKeyIndex + 1];
+                const keyedFrames = new Set([startFrame, currentFrame, endFrame]);
+                const raw = [];
+
+                for(let frame = startFrame; frame <= endFrame; frame++) {
+                    raw.push(getChannelValueFor(channel.type, channel.index, frame));
+                }
+
+                for(let frame = startFrame + 1; frame < endFrame; frame++) {
+                    if(keyedFrames.has(frame)) continue;
+                    let sum = 0;
+                    let count = 0;
+                    for(let neighbor = Math.max(startFrame, frame - 2); neighbor <= Math.min(endFrame, frame + 2); neighbor++) {
+                        sum += raw[neighbor - startFrame];
+                        count += 1;
+                    }
+                    setChannelValueFor(channel.type, channel.index, frame, sum / count);
+                    affectedFrames.push(frame);
+                }
+            });
+
+            update3DRobot(currentFrame);
+            drawCurve();
+        }
+
+        function validateAlignAfterKeySelection(channel) {
+            const keys = sortKeyframes(channel.type, channel.index);
+            if(!keys.includes(currentFrame)) {
+                return { error: `Current frame is not a keyframe for ${channel.name || `${channel.type}:${channel.index}`}.` };
+            }
+
+            const nextKey = keys.find(k => k > currentFrame);
+            if(nextKey === undefined) {
+                return { error: `No next keyframe found after the current frame for ${channel.name || `${channel.type}:${channel.index}`}.` };
+            }
+
+            if(currentFrame + 1 >= nextKey) {
+                return { error: `No editable frames exist between the current keyframe and the next keyframe for ${channel.name || `${channel.type}:${channel.index}`}.` };
+            }
+
+            return { nextKey };
+        }
+
+        function alignAfterCurrentKeyframe() {
+            if(!motionData || activeIndex === -1) return;
+            const channels = ensureEditableSelection('align');
+            if(!channels.length) return;
+
+            for(const channel of channels) {
+                const validation = validateAlignAfterKeySelection(channel);
+                if(validation.error) {
+                    alert(validation.error);
+                    return;
+                }
+            }
+
+            pushUndoState();
+
+            for(const channel of channels) {
+                const { nextKey } = validateAlignAfterKeySelection(channel);
+                const anchorValue = getChannelValueFor(channel.type, channel.index, currentFrame);
+                const firstFollowingValue = getChannelValueFor(channel.type, channel.index, currentFrame + 1);
+                const delta = anchorValue - firstFollowingValue;
+
+                for(let frame = currentFrame + 1; frame < nextKey; frame++) {
+                    const shifted = getChannelValueFor(channel.type, channel.index, frame) + delta;
+                    setChannelValueFor(channel.type, channel.index, frame, shifted);
+                }
+
+                const keyframes = getChannelKeyframes(channel.type, channel.index);
+                keyframes.add(currentFrame);
+                keyframes.add(nextKey);
+            }
+
+            update3DRobot(currentFrame);
+            drawCurve();
+        }
+
+        scene.add(transformControls);
+        transformControls.setMode('translate');
+        transformControls.setSize(0.75);
+        transformControls.visible = false;
+        transformControls.addEventListener('dragging-changed', (event) => {
+            isTransformDragging = event.value;
+            controls.enabled = !event.value;
+            if(event.value) {
+                if(selectedPartName && !isRootMovablePart(selectedPartName)) ensureDefaultRootLock(currentFrame);
+                if(selectedPartName) {
+                    selectChannelsForPart(selectedPartName, { markKeyframe: true });
+                    drawCurve();
+                }
+                pushUndoState();
+            }
+        });
+        transformControls.addEventListener('mouseDown', () => {
+            controls.enabled = false;
+        });
+        transformControls.addEventListener('mouseUp', () => {
+            if(!isCtrlDraggingPart) controls.enabled = true;
+        });
+        transformControls.addEventListener('objectChange', () => {
+            if(suppressTransformEvent || !selectedPartName) return;
+            const activePose = {
+                position: ikTargetObject.position.clone(),
+                quaternion: ikTargetObject.quaternion.clone(),
+            };
+            if(isRootMovablePart(selectedPartName)) {
+                applyRootTargetToFrame(currentFrame, activePose.position, activePose.quaternion);
+            } else {
+                solveConstraintsForFrame(currentFrame, selectedPartName, activePose);
+            }
+            update3DRobot(currentFrame);
+            refreshPartSelectionUI();
+            drawCurve();
+        });
+
+        renderer.domElement.addEventListener('dblclick', (event) => {
+            const linkName = pickLinkNameFromEvent(event);
+            const part = linkName ? getMovablePartByLinkName(linkName) : null;
+            if(!part) return;
+            selectPart(part.partName);
+            selectChannelsForPart(part.partName);
+            transformControls.visible = true;
+            drawCurve();
+        });
+
+        renderer.domElement.addEventListener('pointerdown', (event) => {
+            if(event.button !== 0 || !event.ctrlKey || transformControls.dragging) return;
+            const started = beginCtrlPartDrag(event);
+            if(started) {
+                renderer.domElement.setPointerCapture?.(event.pointerId);
+            }
+        }, true);
+
+        renderer.domElement.addEventListener('pointermove', (event) => {
+            updateCtrlPartDrag(event);
+        }, true);
+
+        window.addEventListener('pointerup', (event) => {
+            if(isCtrlDraggingPart) {
+                event.preventDefault();
+                event.stopPropagation();
+            }
+            endCtrlPartDrag();
+        }, true);
+
+        window.addEventListener('keydown', (event) => {
+            if(event.key.toLowerCase() === 'g' && selectedPartName) transformControls.setMode('translate');
+            if(event.key.toLowerCase() === 'r' && selectedPartName) transformControls.setMode('rotate');
+        });
+
+        document.addEventListener('pointerdown', (event) => {
+            const lockBtn = document.getElementById('lockPartBtn');
+            const unlockBtn = document.getElementById('unlockPartBtn');
+            const saveBtn = document.getElementById('saveBtn');
+            const targetDesc = describeEventTarget(event);
+            const overLock = isPointInsideElement(event, lockBtn);
+            const overUnlock = isPointInsideElement(event, unlockBtn);
+            const overSave = isPointInsideElement(event, saveBtn);
+            if(overLock || overUnlock || overSave || targetDesc.includes('#lockPartBtn') || targetDesc.includes('#unlockPartBtn') || targetDesc.includes('#saveBtn')) {
+                debugLog('button_pointerdown', {
+                    target: targetDesc,
+                    overLock,
+                    overUnlock,
+                    overSave,
+                    x: event.clientX,
+                    y: event.clientY,
+                });
+                if(overLock || targetDesc.includes('#lockPartBtn')) {
+                    handleLockPartAction('document_pointerdown', event);
+                    return;
+                }
+                if(overUnlock || targetDesc.includes('#unlockPartBtn')) {
+                    handleUnlockPartAction('document_pointerdown', event);
+                    return;
+                }
+                if(overSave || targetDesc.includes('#saveBtn')) {
+                    handleSaveMotionAction('document_pointerdown', event);
+                    return;
+                }
+            }
+        }, true);
+
+        function markCurrentFrameAsKeyframe() {
+            if(!motionData || activeIndex === -1) return;
+            applyToSelectedChannels((channel) => {
+                getChannelKeyframes(channel.type, channel.index).add(currentFrame);
+            });
+        }
+
+        // =========================================================
+        //  KEYBOARD CONTROLS (NEW)
+        // =========================================================
+        const keyStates = { up: false, down: false };
+
+        window.addEventListener('keydown', (e) => {
+            if(!motionData) return;
+            const jointOnlySelection = selectionIsJointOnly();
+
+            // 1. LEFT / RIGHT (Single Step)
+            // "!e.repeat" ensures holding the key doesn't trigger rapid fire.
+            if (e.key === 'ArrowLeft') {
+                if(!jointOnlySelection) return;
+                if(!e.repeat) {
+                    let f = currentFrame - 1;
+                    if (f < 0) f = 0;
+                    update3DRobot(f);
+                    drawCurve();
+                }
+                e.preventDefault();
+            }
+            if (e.key === 'ArrowRight') {
+                if(!jointOnlySelection) return;
+                if(!e.repeat) {
+                    let f = currentFrame + 1;
+                    if (f >= motionData.num_frames) f = motionData.num_frames - 1;
+                    update3DRobot(f);
+                    drawCurve();
+                }
+                e.preventDefault();
+            }
+
+            // 2. UP / DOWN (State tracking for Continuous Loop)
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.repeat) {
+                undoLastEdit();
+                e.preventDefault();
+                return;
+            }
+            if (e.key === 'ArrowUp') {
+                if(!jointOnlySelection) return;
+                if(!e.repeat && !keyStates.up) pushUndoState();
+                keyStates.up = true;
+                e.preventDefault();
+            }
+            if (e.key === 'ArrowDown') {
+                if(!jointOnlySelection) return;
+                if(!e.repeat && !keyStates.down) pushUndoState();
+                keyStates.down = true;
+                e.preventDefault();
+            }
+            if (e.key.toLowerCase() === 'k' && !e.repeat) {
+                if(e.shiftKey) {
+                    keyframesOnlyView = !keyframesOnlyView;
+                    document.getElementById('keyframesOnlyToggle').checked = keyframesOnlyView;
+                    drawCurve();
+                    e.preventDefault();
+                    return;
+                }
+                pushUndoState();
+                toggleKeyframeForSelection();
+                drawCurve();
+                e.preventDefault();
+            }
+            if (e.key.toLowerCase() === 'i' && !e.repeat) {
+                interpolateBetweenKeys();
+                e.preventDefault();
+            }
+            if (e.key.toLowerCase() === 'a' && !e.repeat) {
+                alignAfterCurrentKeyframe();
+                e.preventDefault();
+            }
+            if (e.key === ',' && !e.repeat) {
+                jumpToKeyframe(-1);
+                e.preventDefault();
+            }
+            if (e.key === '.' && !e.repeat) {
+                jumpToKeyframe(1);
+                e.preventDefault();
+            }
+        });
+
+        window.addEventListener('keyup', (e) => {
+            if (e.key === 'ArrowUp') keyStates.up = false;
+            if (e.key === 'ArrowDown') keyStates.down = false;
+        });
+
+        // =========================================================
+        //  MAIN LOOP
+        // =========================================================
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+            renderer.render(scene, camera);
+
+            // CONTINUOUS EDITING (Up/Down Holding)
+            if (motionData && activeIndex !== -1 && selectionIsJointOnly()) {
+                let changed = false;
+                // Step size depends on what we are editing
+                const step = (activeType === 'pos') ? 0.002 : 0.01; // Meters vs Radians
+                
+                if(keyStates.up) {
+                    applyDeltaToSelection(currentFrame, step);
+                    markCurrentFrameAsKeyframe();
+                    changed = true;
+                }
+                if(keyStates.down) {
+                    applyDeltaToSelection(currentFrame, -step);
+                    markCurrentFrameAsKeyframe();
+                    changed = true;
+                }
+
+                if(changed) {
+                    // Update UI text
+                    const vInit = getChannelValue(currentFrame);
+                    document.getElementById('valDisplay').innerText = vInit.toFixed(3);
+                    
+                    update3DRobot(currentFrame);
+                    drawCurve(); // Re-render UI immediately
+                }
+            }
+        }
+        animate();
+
+        // =========================================================
+        //  UI HANDLERS
+        // =========================================================
+        const slider = document.getElementById('timelineSlider');
+        slider.addEventListener('input', (e) => {
+            update3DRobot(parseInt(e.target.value));
+            drawCurve();
+        });
+
+        function loadRobotByName(name) {
+            if(!name) return alert("Enter filename");
+            new URDFLoader().load(`/static/${name}`, r => {
+                if(robot) scene.remove(robot);
+                robot = r;
+                scene.add(robot);
+                Object.keys(jointsMap).forEach((key) => delete jointsMap[key]);
+                for(let k in robot.joints) jointsMap[k] = robot.joints[k];
+                lockedParts.clear();
+                explicitlyUnlockedParts.clear();
+                selectedPartName = null;
+                transformControls.detach();
+                transformControls.visible = false;
+                rebuildLinkMetadata();
+                if(motionData) {
+                    applyMotionFrameToRobot(currentFrame);
+                    ensureDefaultRootLock(currentFrame);
+                }
+                rebuildPartListUI();
+                document.getElementById('loadUrdfBtn').innerText = "Loaded!";
+            });
+        }
+
+        document.getElementById('loadUrdfBtn').addEventListener('click', () => {
+            loadRobotByName(document.getElementById('urdfName').value.trim());
+        });
+
+        document.getElementById('npzInput').addEventListener('change', async (e) => {
+            if(!robot) return alert("Load robot first!");
+            const fd = new FormData();
+            fd.append('file', e.target.files[0]);
+            fd.append('urdf_name', document.getElementById('urdfName').value.trim());
+            try {
+                const res = await fetch('/upload_motion', { method:'POST', body:fd });
+                const data = await res.json();
+                if(data.error) throw new Error(data.error);
+                
+                motionData = data;
+                undoStack.length = 0;
+                Object.keys(keyframesByChannel).forEach(key => delete keyframesByChannel[key]);
+                lockedParts.clear();
+                explicitlyUnlockedParts.clear();
+                selectedPartName = null;
+                transformControls.detach();
+                transformControls.visible = false;
+                rebuildLinkMetadata();
+                applyMotionFrameToRobot(0);
+                ensureDefaultRootLock(0);
+                rebuildPartListUI();
+                const formatLabel = (data.source_format || 'npz').toUpperCase();
+                let statusText = data.inferred_joint_names
+                    ? `${data.num_frames} frames (${formatLabel}, joint names inferred)`
+                    : `${data.num_frames} frames (${formatLabel})`;
+                if(data.joint_mapping_note) statusText += ` | ${data.joint_mapping_note}`;
+                document.getElementById('statusMsg').dataset.baseStatus = statusText;
+                document.getElementById('statusMsg').innerText = statusText;
+                document.getElementById('curveEditor').style.display = 'block';
+                
+                slider.max = data.num_frames - 1;
+                slider.value = 0;
+                const initKeyframes = (type, index) => {
+                    keyframesByChannel[getChannelKey(type, index)] = new Set([0, data.num_frames - 1]);
+                };
+                for(let i = 0; i < data.joint_names.length; i++) initKeyframes('joint', i);
+                for(let i = 0; i < 3; i++) {
+                    initKeyframes('pos', i);
+                    initKeyframes('rot', i);
+                }
+
+                // Populate Sidebar
+                const list = document.getElementById('jointListContainer');
+                list.innerHTML = '';
+                const addHeader = (t) => { const d=document.createElement('div'); d.className='section-label'; d.innerText=t; list.appendChild(d); };
+                const addItem = (n, t, i, s=false) => {
+                    const div = document.createElement('div'); div.className = 'joint-item' + (s?' special':''); div.innerText = n;
+                    div.dataset.channelType = t;
+                    div.dataset.channelIndex = i;
+                    div.onclick = (event) => selectChannel(t, i, n, div, event);
+                    list.appendChild(div);
+                };
+
+                addHeader("Base Position");
+                addItem("Base X",'pos',0,true); addItem("Base Y",'pos',1,true); addItem("Base Z",'pos',2,true);
+                addHeader("Base Rotation");
+                addItem("Roll",'rot',0,true); addItem("Pitch",'rot',1,true); addItem("Yaw",'rot',2,true);
+                addHeader("Joints");
+                data.joint_names.forEach((n, i) => addItem(n, 'joint', i));
+
+                // Default Select
+                if(data.joint_names.length) selectChannel('joint', 0, data.joint_names[0], list.querySelectorAll('.joint-item')[6]);
+                
+                update3DRobot(0);
+                refreshPartSelectionUI();
+                setTimeout(resizeEditor, 50);
+
+            } catch(err) { alert(err.message); }
+        });
+
+        function refreshChannelSelectionUI() {
+            document.querySelectorAll('.joint-item').forEach((x) => {
+                const type = x.dataset.channelType;
+                const index = parseInt(x.dataset.channelIndex, 10);
+                const isSelected = selectedChannels.some(channel => channel.type === type && channel.index === index);
+                x.classList.toggle('active', isSelected);
+            });
+            if(!selectedChannels.length) {
+                document.getElementById('activeJointName').innerText = 'None';
+                return;
+            }
+            if(selectedChannels.length === 1) {
+                const selected = selectedChannels[0];
+                document.getElementById('activeJointName').innerText = selected.name;
+                return;
+            }
+            document.getElementById('activeJointName').innerText = `${selectedChannels.length} channels selected`;
+        }
+
+        function selectAllChannels() {
+            if(!motionData) return;
+            selectedChannels = [];
+            for(let i = 0; i < 3; i++) {
+                selectedChannels.push(makeChannelRef('pos', i, `Base ${['X', 'Y', 'Z'][i]}`));
+            }
+            for(let i = 0; i < 3; i++) {
+                selectedChannels.push(makeChannelRef('rot', i, ['Roll', 'Pitch', 'Yaw'][i]));
+            }
+            motionData.joint_names.forEach((name, index) => {
+                selectedChannels.push(makeChannelRef('joint', index, name));
+            });
+            activeType = 'joint';
+            activeIndex = 0;
+            refreshChannelSelectionUI();
+            drawCurve();
+        }
+
+        function clearChannelSelection() {
+            if(!motionData || !motionData.joint_names.length) return;
+            selectedChannels = [makeChannelRef('joint', 0, motionData.joint_names[0])];
+            activeType = 'joint';
+            activeIndex = 0;
+            refreshChannelSelectionUI();
+            drawCurve();
+        }
+
+        function selectChannel(type, idx, name, el, event = null) {
+            const multiSelect = !!(event && (event.ctrlKey || event.metaKey));
+            const channel = makeChannelRef(type, idx, name);
+            if(multiSelect) {
+                const exists = selectedChannels.some(item => sameChannel(item, channel));
+                if(exists) {
+                    selectedChannels = selectedChannels.filter(item => !sameChannel(item, channel));
+                } else {
+                    selectedChannels = [...selectedChannels.filter(item => !sameChannel(item, channel)), channel];
+                }
+                if(!selectedChannels.length) selectedChannels = [channel];
+            } else {
+                selectedChannels = [channel];
+            }
+            activeType = type; activeIndex = idx;
+            refreshChannelSelectionUI();
+            drawCurve();
+        }
+
+        document.getElementById('smoothBtn').addEventListener('click', () => {
+            if(!motionData || activeIndex === -1) return;
+            pushUndoState();
+            const count = motionData.num_frames;
+            const raw = []; for(let i=0; i<count; i++) raw.push(getChannelValue(i));
+            const smoothed = [];
+            for(let i=0; i<count; i++) {
+                let sum=0, c=0;
+                for(let j=i-2; j<=i+2; j++) { if(j>=0 && j<count){ sum+=raw[j]; c++; } }
+                smoothed.push(sum/c);
+            }
+            for(let i=0; i<count; i++) setChannelValue(i, smoothed[i]);
+            drawCurve(); update3DRobot(currentFrame);
+        });
+
+        document.getElementById('toggleKeyBtn').addEventListener('click', () => {
+            if(!motionData || activeIndex === -1) return;
+            pushUndoState();
+            toggleKeyframeForSelection();
+            drawCurve();
+        });
+        document.getElementById('undoBtn').addEventListener('click', () => undoLastEdit());
+        document.getElementById('prevKeyBtn').addEventListener('click', () => jumpToKeyframe(-1));
+        document.getElementById('nextKeyBtn').addEventListener('click', () => jumpToKeyframe(1));
+        document.getElementById('smoothSegmentBtn').addEventListener('click', () => smoothAroundCurrentKeyframe());
+        document.getElementById('interpolateBtn').addEventListener('click', () => interpolateBetweenKeys());
+        document.getElementById('alignAfterKeyBtn').addEventListener('click', () => alignAfterCurrentKeyframe());
+        document.getElementById('selectAllBtn')?.addEventListener('click', () => selectAllChannels());
+        document.getElementById('clearSelectionBtn')?.addEventListener('click', () => clearChannelSelection());
+        document.getElementById('lockPartBtn').addEventListener('click', (event) => handleLockPartAction('click', event));
+        document.getElementById('unlockPartBtn').addEventListener('click', (event) => handleUnlockPartAction('click', event));
+        document.getElementById('lockPartBtn').addEventListener('pointerdown', (event) => handleLockPartAction('pointerdown', event));
+        document.getElementById('unlockPartBtn').addEventListener('pointerdown', (event) => handleUnlockPartAction('pointerdown', event));
+        document.getElementById('lockPartBtn').onclick = (event) => handleLockPartAction('onclick', event);
+        document.getElementById('unlockPartBtn').onclick = (event) => handleUnlockPartAction('onclick', event);
+        document.getElementById('keyframesOnlyToggle').addEventListener('change', (e) => {
+            keyframesOnlyView = e.target.checked;
+            drawCurve();
+        });
+        document.getElementById('interpModeSelect').addEventListener('change', (e) => {
+            interpolationMode = e.target.value;
+        });
+
+        function update3DRobot(f) {
+            if(!robot || !motionData) return;
+            currentFrame = f;
+            document.getElementById('frameDisplay').innerText = f;
+            slider.value = f;
+            applyMotionFrameToRobot(f);
+            if(selectedPartName && endEffectors.has(selectedPartName) && !isTransformDragging) {
+                syncTransformTargetToPart(selectedPartName);
+            }
+            refreshLockedPartHelpers();
+        }
+
+        function getDownloadButtonLabel() {
+            return motionData?.source_format === 'csv' ? 'Download Motion CSV' : 'Download Motion NPZ';
+        }
+
+        function getFilenameFromDisposition(headerValue) {
+            if(!headerValue) return null;
+            const utf8Match = headerValue.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+            if(utf8Match?.[1]) return decodeURIComponent(utf8Match[1]);
+            const asciiMatch = headerValue.match(/filename\s*=\s*"([^"]+)"/i) || headerValue.match(/filename\s*=\s*([^;]+)/i);
+            return asciiMatch?.[1]?.trim() || null;
+        }
+
+        async function saveMotionFile() {
+            if(!motionData) return alert("No data");
+            const btn = document.getElementById('saveBtn'); btn.innerText="Saving..."; btn.disabled=true;
+            debugLog('save_motion_clicked', {
+                sourceFormat: motionData?.source_format || 'npz',
+                sessionId: motionData?.session_id || null,
+            });
+            try {
+                const res = await fetch('/save_motion', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(motionData) });
+                if(!res.ok) {
+                    let message = `Save failed (${res.status})`;
+                    try {
+                        const errorData = await res.json();
+                        if(errorData?.error) message = errorData.error;
+                    } catch (_) {
+                        const text = await res.text();
+                        if(text) message = text;
+                    }
+                    throw new Error(message);
+                }
+                const blob = await res.blob();
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = getFilenameFromDisposition(res.headers.get('Content-Disposition'))
+                    || motionData.original_filename
+                    || (motionData?.source_format === 'csv' ? 'edited_motion.csv' : 'edited_motion.npz');
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                URL.revokeObjectURL(url);
+                debugLog('save_motion_success', { downloadName: a.download });
+            } catch(e) {
+                console.error('Download failed', e);
+                debugLog('save_motion_failed', { message: e?.message || String(e) });
+                alert(e?.message || String(e));
+            } finally {
+                btn.innerText = getDownloadButtonLabel();
+                btn.disabled = false;
+            }
+        }
+
+        function handleSaveMotionAction(source, event = null) {
+            if(event) {
+                event.preventDefault();
+                event.stopPropagation();
+            }
+            debugLog('save_motion_ui_action', { source });
+            saveMotionFile();
+        }
+
+        document.getElementById('saveBtn').addEventListener('click', (event) => handleSaveMotionAction('click', event));
+        document.getElementById('saveBtn').addEventListener('pointerdown', (event) => handleSaveMotionAction('pointerdown', event));
+        document.getElementById('saveBtn').onclick = (event) => handleSaveMotionAction('onclick', event);
+        window.addEventListener('resize', () => { renderer.setSize(window.innerWidth,window.innerHeight); camera.aspect=window.innerWidth/window.innerHeight; camera.updateProjectionMatrix(); resizeEditor(); });
+        window.lockSelectedPart = lockSelectedPart;
+        window.unlockSelectedPart = unlockSelectedPart;
+        window.saveMotionFile = saveMotionFile;
+        document.getElementById('saveBtn').innerText = getDownloadButtonLabel();
+        populateRobotFileOptions(DEFAULT_URDF).then(() => {
+            const initialRobot = document.getElementById('urdfName').value || DEFAULT_URDF;
+            loadRobotByName(initialRobot);
+        });
+    </script>
+</body>
+</html>

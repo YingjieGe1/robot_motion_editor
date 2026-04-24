@@ -69,6 +69,7 @@
             font-weight: bold; transition: background 0.2s; position: relative; z-index: 5; pointer-events: auto;
         }
         button:hover { background-color: #0056b3; }
+        button.active { background-color: #004b9b; box-shadow: inset 0 0 0 2px rgba(255,255,255,0.65); }
         button.success { background-color: #28a745; }
         button.warning { background-color: #ffc107; color: #000; }
 
@@ -114,7 +115,15 @@
             <button id="loadUrdfBtn">1. Load Robot</button>
         </div>
         <div class="control-group">
-            <input type="file" id="npzInput" accept=".npz,.csv">
+            <input type="file" id="npzInput" accept=".npz,.csv,.pkl,.pickle">
+            <label style="display:block; font-size:12px; margin-top:6px; margin-bottom:4px;">
+                CSV Quaternion Order
+                <select id="csvQuatOrder" style="width:100%; margin-top:4px; padding:6px;">
+                    <option value="auto" selected>Auto</option>
+                    <option value="xyzw">xyzw</option>
+                    <option value="wxyz">wxyz</option>
+                </select>
+            </label>
             <small id="statusMsg" style="color:#666;">No motion loaded</small>
         </div>
         <button id="undoBtn" style="margin-bottom:5px;">Undo</button>
@@ -126,6 +135,7 @@
             <button id="toggleKeyBtn" style="flex:1;">Toggle Keyframe</button>
             <button id="interpolateBtn" style="flex:1;">Interpolate Keys</button>
             <button id="alignAfterKeyBtn" style="flex:1;">Align After Key</button>
+            <button id="mirrorRangeBtn" style="flex:1;">Mirror L/R Range</button>
         </div>
         <div style="display:flex; gap:6px; margin-bottom:5px;">
             <button id="prevKeyBtn" style="flex:1;">Prev Key</button>
@@ -156,7 +166,7 @@
         <div style="font-size:10px; color:#666; background:#f3f3f3; padding:5px; margin-bottom:5px;">
             <b>Multi-select:</b> Ctrl/Cmd+click channels to edit them together
         </div>
-        <button id="saveBtn" class="success" style="margin-top:10px;">Download Motion NPZ</button>
+        <button id="saveBtn" class="success" style="margin-top:10px;">Download Motion</button>
     </div>
 
     <div id="channelSidebar">
@@ -174,6 +184,14 @@
         <div style="display:flex; gap:6px;">
             <button id="lockPartBtn" style="flex:1;">Lock Part</button>
             <button id="unlockPartBtn" style="flex:1;">Unlock Part</button>
+        </div>
+        <div style="display:flex; gap:6px; margin-top:6px; align-items:center;">
+            <input type="number" id="fixHeightEndFrameInput" min="0" step="1" placeholder="End frame" style="flex:1; padding:6px; min-width:0;">
+            <button id="fixHeightRangeBtn" style="flex:1.2;">Fix XYZ Range</button>
+        </div>
+        <div style="display:flex; gap:6px; margin-top:6px;">
+            <button id="moveRobotBtn" style="flex:1;">Move Robot</button>
+            <button id="rotateRobotBtn" style="flex:1;">Rotate Robot</button>
         </div>
         <div style="font-weight:bold; margin-top:6px;">Channels</div>
         <div id="jointListContainer"></div>
@@ -228,6 +246,9 @@
         const tempQuatA = new THREE.Quaternion();
         const tempQuatB = new THREE.Quaternion();
         const tempEuler = new THREE.Euler();
+        const BASE_FORWARD_AXIS = new THREE.Vector3(1, 0, 0);
+        const WORLD_UP_AXIS = new THREE.Vector3(0, 0, 1);
+        const BASE_FORWARD_PROJECTION_EPS = 1e-8;
         const dragPlane = new THREE.Plane();
         const dragIntersection = new THREE.Vector3();
         const dragOffset = new THREE.Vector3();
@@ -289,6 +310,49 @@
         }
         window.addEventListener('resize', resizeEditor);
 
+        function baseQuatFromRaw(qRaw) {
+            return new THREE.Quaternion(qRaw[1], qRaw[2], qRaw[3], qRaw[0]);
+        }
+
+        function rawFromBaseQuat(quat) {
+            return [quat.w, quat.x, quat.y, quat.z];
+        }
+
+        function getHorizontalYawFromBaseQuat(quat) {
+            const forward = BASE_FORWARD_AXIS.clone().applyQuaternion(quat);
+            forward.z = 0;
+            if(forward.lengthSq() <= BASE_FORWARD_PROJECTION_EPS) {
+                return new THREE.Euler().setFromQuaternion(quat, 'XYZ').z;
+            }
+            forward.normalize();
+            return Math.atan2(forward.y, forward.x);
+        }
+
+        function getLeveledBaseRotationFromQuat(quat) {
+            const yaw = getHorizontalYawFromBaseQuat(quat);
+            const yawQuat = new THREE.Quaternion().setFromAxisAngle(WORLD_UP_AXIS, yaw);
+            const levelQuat = yawQuat.clone().invert().multiply(quat);
+            const levelEuler = new THREE.Euler().setFromQuaternion(levelQuat, 'XYZ');
+            return {
+                euler: new THREE.Euler(levelEuler.x, levelEuler.y, yaw, 'XYZ'),
+                residualYaw: levelEuler.z,
+            };
+        }
+
+        function getLeveledBaseEulerFromQuat(quat) {
+            return getLeveledBaseRotationFromQuat(quat).euler;
+        }
+
+        function getLeveledBaseEulerFromRaw(qRaw) {
+            return getLeveledBaseEulerFromQuat(baseQuatFromRaw(qRaw));
+        }
+
+        function getBaseQuatFromLeveledEuler(euler, residualYaw = 0) {
+            const yawQuat = new THREE.Quaternion().setFromAxisAngle(WORLD_UP_AXIS, euler.z);
+            const tiltQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(euler.x, euler.y, residualYaw, 'XYZ'));
+            return yawQuat.multiply(tiltQuat).normalize();
+        }
+
         // Unified Data API
         function getChannelValueFor(type, index, f) {
             if(!motionData) return 0;
@@ -296,9 +360,7 @@
             if(type === 'joint') return motionData.joint_pos[f][index];
             if(type === 'pos') return motionData.base_pos_w[f][index];
             if(type === 'rot') {
-                const qRaw = motionData.base_quat_w[f];
-                const q = new THREE.Quaternion(qRaw[1], qRaw[2], qRaw[3], qRaw[0]);
-                const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
+                const e = getBaseEulerForFrame(f);
                 return [e.x, e.y, e.z][index];
             }
             return 0;
@@ -315,14 +377,11 @@
             } else if(type === 'pos') {
                 motionData.base_pos_w[f][index] = val;
             } else if(type === 'rot') {
-                const qRaw = motionData.base_quat_w[f];
-                const q = new THREE.Quaternion(qRaw[1], qRaw[2], qRaw[3], qRaw[0]);
-                const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
+                const e = getBaseEulerForFrame(f);
                 if(index === 0) e.x = val;
                 if(index === 1) e.y = val;
                 if(index === 2) e.z = val;
-                q.setFromEuler(e);
-                motionData.base_quat_w[f] = [q.w, q.x, q.y, q.z];
+                setBaseEulerForFrame(f, e);
             }
         }
 
@@ -579,6 +638,7 @@
         let constraintWarning = '';
         let isTransformDragging = false;
         let isCtrlDraggingPart = false;
+        let activeTransformMode = 'translate';
         const lockedPartHelperGroup = new THREE.Group();
         const ikTargetObject = new THREE.Object3D();
         const transformControls = new TransformControls(camera, renderer.domElement);
@@ -590,7 +650,74 @@
         ikTargetObject.visible = false;
         scene.add(ikTargetObject);
         const controls = new OrbitControls(camera, renderer.domElement);
-        controls.enableDamping = true; 
+        controls.enableDamping = true;
+        controls.enableZoom = false;
+        controls.minDistance = 0.2;
+        controls.maxDistance = 20;
+        const ORBIT_ZOOM_STEP_PER_PIXEL = 0.0015;
+        const ORBIT_ZOOM_SMOOTHING = 0.2;
+        let desiredOrbitDistance = camera.position.distanceTo(controls.target);
+        const sidebarEl = document.getElementById('sidebar');
+        const channelSidebarEl = document.getElementById('channelSidebar');
+        const curveEditorEl = document.getElementById('curveEditor');
+        const orbitUiBlockers = [sidebarEl, channelSidebarEl, curveEditorEl].filter(Boolean);
+        let orbitSuspendDepth = 0;
+
+        function suspendOrbitControls() {
+            orbitSuspendDepth += 1;
+            controls.enabled = false;
+        }
+
+        function resumeOrbitControls() {
+            orbitSuspendDepth = Math.max(0, orbitSuspendDepth - 1);
+            if(orbitSuspendDepth === 0 && !isTransformDragging && !isCtrlDraggingPart) {
+                controls.enabled = true;
+            }
+        }
+
+        orbitUiBlockers.forEach((element) => {
+            element.addEventListener('pointerenter', suspendOrbitControls);
+            element.addEventListener('pointerleave', resumeOrbitControls);
+            element.addEventListener('wheel', (event) => {
+                event.stopPropagation();
+            }, { passive: true });
+        });
+
+        function syncDesiredOrbitDistance() {
+            desiredOrbitDistance = THREE.MathUtils.clamp(
+                camera.position.distanceTo(controls.target),
+                controls.minDistance,
+                controls.maxDistance,
+            );
+        }
+
+        function updateSmoothOrbitZoom() {
+            const offset = camera.position.clone().sub(controls.target);
+            const currentDistance = offset.length();
+            if(!Number.isFinite(currentDistance) || currentDistance <= 1e-6) return;
+
+            const nextDistance = THREE.MathUtils.lerp(
+                currentDistance,
+                desiredOrbitDistance,
+                ORBIT_ZOOM_SMOOTHING,
+            );
+            if(Math.abs(nextDistance - currentDistance) <= 1e-4) return;
+
+            offset.setLength(nextDistance);
+            camera.position.copy(controls.target).add(offset);
+        }
+
+        renderer.domElement.addEventListener('wheel', (event) => {
+            if(!controls.enabled || event.ctrlKey || event.metaKey) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const zoomScale = Math.exp(event.deltaY * ORBIT_ZOOM_STEP_PER_PIXEL);
+            desiredOrbitDistance = THREE.MathUtils.clamp(
+                desiredOrbitDistance * zoomScale,
+                controls.minDistance,
+                controls.maxDistance,
+            );
+        }, { passive: false });
 
         function getChannelKey(type = activeType, index = activeIndex) {
             return `${type}:${index}`;
@@ -612,6 +739,17 @@
 
         function getJointIndexByName(name) {
             return motionData?.joint_names?.indexOf(name) ?? -1;
+        }
+
+        function getMirrorJointName(name) {
+            if(name.includes('left_')) return name.replace('left_', 'right_');
+            if(name.includes('right_')) return name.replace('right_', 'left_');
+            return null;
+        }
+
+        function getMirrorJointSign(name) {
+            const neutralName = name.replace('left_', '').replace('right_', '');
+            return neutralName.includes('roll') || neutralName.includes('yaw') ? -1 : 1;
         }
 
         function updatePointerFromEvent(event) {
@@ -704,14 +842,17 @@
         function getBaseEulerForFrame(frame) {
             const q = motionData?.base_quat_w?.[frame];
             if(!q) return new THREE.Euler(0, 0, 0, 'XYZ');
-            const quat = new THREE.Quaternion(q[1], q[2], q[3], q[0]);
-            return new THREE.Euler().setFromQuaternion(quat, 'XYZ');
+            return getLeveledBaseEulerFromRaw(q);
         }
 
         function setBaseEulerForFrame(frame, euler) {
             if(!motionData) return;
-            const quat = new THREE.Quaternion().setFromEuler(euler);
-            motionData.base_quat_w[frame] = [quat.w, quat.x, quat.y, quat.z];
+            const currentRaw = motionData.base_quat_w?.[frame];
+            const residualYaw = currentRaw
+                ? getLeveledBaseRotationFromQuat(baseQuatFromRaw(currentRaw)).residualYaw
+                : 0;
+            const quat = getBaseQuatFromLeveledEuler(euler, residualYaw);
+            motionData.base_quat_w[frame] = rawFromBaseQuat(quat);
         }
 
         function ensureLockedPartEntry(partName) {
@@ -818,11 +959,17 @@
             refreshPartSelectionUI();
             if(syncTransform) syncTransformTargetToPart(partName);
             const meta = endEffectors.get(partName);
-            const canMove = !!meta?.chain?.length || isRootMovablePart(partName);
-            setConstraintWarning(canMove ? '' : `'${meta?.label || partName}' can be selected, but it has no movable parent joint chain in this editor.`);
+            const hasMotionChain = !!meta?.chain?.length || isRootMovablePart(partName);
+            const isLocked = lockedParts.has(partName);
+            const canMove = hasMotionChain && !isLocked;
+            if(isLocked) {
+                setConstraintWarning(`'${meta?.label || partName}' is locked and cannot be moved until unlocked.`);
+            } else {
+                setConstraintWarning(canMove ? '' : `'${meta?.label || partName}' can be selected, but it has no movable parent joint chain in this editor.`);
+            }
             transformControls.visible = true;
             transformControls.enabled = canMove;
-            debugLog('select_part', { partName, canMove, chainLength: meta?.chain?.length || 0 });
+            debugLog('select_part', { partName, canMove, isLocked, chainLength: meta?.chain?.length || 0 });
             return true;
         }
 
@@ -907,8 +1054,34 @@
             ikTargetObject.quaternion.copy(pose.quaternion);
             ikTargetObject.visible = true;
             transformControls.attach(ikTargetObject);
-            transformControls.setMode('translate');
+            transformControls.setMode(activeTransformMode);
             suppressTransformEvent = false;
+        }
+
+        function setTransformMode(mode) {
+            activeTransformMode = mode === 'rotate' ? 'rotate' : 'translate';
+            transformControls.setMode(activeTransformMode);
+            const moveBtn = document.getElementById('moveRobotBtn');
+            const rotateBtn = document.getElementById('rotateRobotBtn');
+            if(moveBtn) moveBtn.classList.toggle('active', activeTransformMode === 'translate');
+            if(rotateBtn) rotateBtn.classList.toggle('active', activeTransformMode === 'rotate');
+        }
+
+        function activateWholeRobotTransform(mode) {
+            if(!robot || !motionData) return alert('Load robot and motion first');
+            const rootPartName = getRootPartName();
+            if(!rootPartName) return alert('No root/base part found');
+            if(lockedParts.has(rootPartName)) lockedParts.delete(rootPartName);
+            explicitlyUnlockedParts.add(rootPartName);
+            setTransformMode(mode);
+            selectPart(rootPartName);
+            setTransformMode(mode);
+            selectChannelsForPart(rootPartName, { markKeyframe: true });
+            syncTransformTargetToPart(rootPartName);
+            refreshPartSelectionUI();
+            drawCurve();
+            const meta = endEffectors.get(rootPartName);
+            document.getElementById('partStatusMsg').innerText = `${meta?.label || rootPartName} | ${activeTransformMode === 'rotate' ? 'rotate robot' : 'move robot'}`;
         }
 
         function applyRootTargetToFrame(frame, position, quaternion = null) {
@@ -1314,6 +1487,12 @@
 
         function beginCtrlPartDrag(event) {
             if(!selectedPartName || !motionData) return false;
+            if(lockedParts.has(selectedPartName)) {
+                const meta = endEffectors.get(selectedPartName);
+                setConstraintWarning(`'${meta?.label || selectedPartName}' is locked and cannot be moved until unlocked.`);
+                refreshPartSelectionUI();
+                return false;
+            }
             if(!isRootMovablePart(selectedPartName)) ensureDefaultRootLock(currentFrame);
             const meta = endEffectors.get(selectedPartName);
             if(!meta || (!meta.chain.length && !isRootMovablePart(selectedPartName))) {
@@ -1441,6 +1620,17 @@
             return { prev, next, keys };
         }
 
+        function findInterpolationSpan(channel, frame = currentFrame) {
+            const keys = sortKeyframes(channel.type, channel.index);
+            const currentIsKey = keys.includes(frame);
+            const prev = keys.filter(k => k < frame).at(-1) ?? null;
+            const next = keys.find(k => k > frame);
+            const start = currentIsKey && next !== undefined ? frame : prev;
+            const end = currentIsKey && next === undefined ? frame : next;
+            if(start === null || end === undefined || end - start < 2) return null;
+            return { start, end, keys };
+        }
+
         function getKeyframeValue(keys, position, fallbackFrame) {
             const frame = position >= 0 && position < keys.length ? keys[position] : fallbackFrame;
             return getChannelValue(frame);
@@ -1490,41 +1680,117 @@
             if(!motionData || activeIndex === -1) return;
             const editableChannels = ensureEditableSelection('interpolate');
             if(!editableChannels.length) return;
-            const { prev, next, keys } = findAdjacentKeyframes();
-            if(prev === null || next === null || next - prev < 2) {
-                alert('Need a previous and next keyframe on this channel.');
+            const spans = editableChannels.map((channel) => ({ channel, span: findInterpolationSpan(channel) }));
+            if(spans.some(({ span }) => !span)) {
+                alert('Need two keyframes with at least one editable frame between them.');
                 return;
             }
             pushUndoState();
 
-            editableChannels.forEach((channel) => {
-                const selectedKeys = sortKeyframes(channel.type, channel.index);
-                const selectedPrev = selectedKeys.filter(k => k < currentFrame).at(-1) ?? prev;
-                const selectedNext = selectedKeys.find(k => k > currentFrame) ?? next;
-                if(selectedPrev === null || selectedNext === undefined || selectedNext - selectedPrev < 2) return;
+            const rotationSpans = new Map();
+            spans.forEach(({ channel, span }) => {
+                if(channel.type !== 'rot') return;
+                rotationSpans.set(`${span.start}:${span.end}`, span);
+            });
 
-                const startVal = getChannelValueFor(channel.type, channel.index, selectedPrev);
-                const endVal = getChannelValueFor(channel.type, channel.index, selectedNext);
-                const selectedPrevIndex = selectedKeys.indexOf(selectedPrev);
-                const selectedNextIndex = selectedKeys.indexOf(selectedNext);
-                const beforeFrame = selectedPrevIndex > 0 ? selectedKeys[selectedPrevIndex - 1] : selectedPrev;
-                const afterFrame = selectedNextIndex >= 0 && selectedNextIndex < selectedKeys.length - 1 ? selectedKeys[selectedNextIndex + 1] : selectedNext;
+            rotationSpans.forEach((span) => {
+                const startQuat = baseQuatFromRaw(motionData.base_quat_w[span.start]);
+                const endQuat = baseQuatFromRaw(motionData.base_quat_w[span.end]);
+                for(let frame = span.start + 1; frame < span.end; frame++) {
+                    const t = (frame - span.start) / (span.end - span.start);
+                    const quat = new THREE.Quaternion().slerpQuaternions(startQuat, endQuat, t).normalize();
+                    motionData.base_quat_w[frame] = rawFromBaseQuat(quat);
+                }
+                for(let i = 0; i < 3; i++) {
+                    const keyframes = getChannelKeyframes('rot', i);
+                    keyframes.add(span.start);
+                    keyframes.add(span.end);
+                }
+            });
+
+            spans.forEach(({ channel, span }) => {
+                if(channel.type === 'rot') return;
+                const startVal = getChannelValueFor(channel.type, channel.index, span.start);
+                const endVal = getChannelValueFor(channel.type, channel.index, span.end);
+                const selectedPrevIndex = span.keys.indexOf(span.start);
+                const selectedNextIndex = span.keys.indexOf(span.end);
+                const beforeFrame = selectedPrevIndex > 0 ? span.keys[selectedPrevIndex - 1] : span.start;
+                const afterFrame = selectedNextIndex >= 0 && selectedNextIndex < span.keys.length - 1 ? span.keys[selectedNextIndex + 1] : span.end;
                 const beforeVal = getChannelValueFor(channel.type, channel.index, beforeFrame);
                 const afterVal = getChannelValueFor(channel.type, channel.index, afterFrame);
-                const span = selectedNext - selectedPrev;
 
-                for(let frame = selectedPrev + 1; frame < selectedNext; frame++) {
-                    const t = (frame - selectedPrev) / span;
+                for(let frame = span.start + 1; frame < span.end; frame++) {
+                    const t = (frame - span.start) / (span.end - span.start);
                     const interpolated = interpolationMode === 'catmull'
                         ? catmullRom(beforeVal, startVal, endVal, afterVal, t)
                         : startVal + (endVal - startVal) * t;
                     setChannelValueFor(channel.type, channel.index, frame, interpolated);
                 }
-                getChannelKeyframes(channel.type, channel.index).add(selectedPrev);
-                getChannelKeyframes(channel.type, channel.index).add(selectedNext);
+                getChannelKeyframes(channel.type, channel.index).add(span.start);
+                getChannelKeyframes(channel.type, channel.index).add(span.end);
             });
             update3DRobot(currentFrame);
             drawCurve();
+        }
+
+        function mirrorSelectedJointsAcrossRange() {
+            if(!motionData || activeIndex === -1) return;
+            const selectedJointChannels = getSelectedChannels().filter(channel => channel.type === 'joint');
+            if(!selectedJointChannels.length) {
+                alert('Select one or more left/right joint channels first.');
+                return;
+            }
+
+            const operations = [];
+            const seenPairs = new Set();
+            for(const channel of selectedJointChannels) {
+                const sourceName = motionData.joint_names[channel.index];
+                const targetName = getMirrorJointName(sourceName);
+                const targetIndex = targetName ? getJointIndexByName(targetName) : -1;
+                if(!targetName || targetIndex < 0) continue;
+
+                const pairKey = [sourceName, targetName].sort().join('|');
+                if(seenPairs.has(pairKey)) continue;
+                seenPairs.add(pairKey);
+
+                const span = findInterpolationSpan(channel);
+                if(!span) {
+                    alert(`Need two keyframes with at least one editable frame between them for ${sourceName}.`);
+                    return;
+                }
+
+                operations.push({
+                    sourceIndex: channel.index,
+                    sourceName,
+                    targetIndex,
+                    targetName,
+                    sign: getMirrorJointSign(sourceName),
+                    span,
+                });
+            }
+
+            if(!operations.length) {
+                alert('No left/right counterpart found for the selected joints.');
+                return;
+            }
+
+            pushUndoState();
+
+            operations.forEach((operation) => {
+                for(let frame = operation.span.start; frame <= operation.span.end; frame++) {
+                    motionData.joint_pos[frame][operation.targetIndex] =
+                        operation.sign * motionData.joint_pos[frame][operation.sourceIndex];
+                }
+                const targetKeys = getChannelKeyframes('joint', operation.targetIndex);
+                targetKeys.add(operation.span.start);
+                targetKeys.add(operation.span.end);
+            });
+
+            update3DRobot(currentFrame);
+            drawCurve();
+            const mirroredNames = operations.map(op => `${op.sourceName} -> ${op.targetName}`).join(', ');
+            document.getElementById('statusMsg').innerText =
+                `${document.getElementById('statusMsg').dataset.baseStatus || 'Motion loaded'} | mirrored ${mirroredNames}`;
         }
 
         function smoothAroundCurrentKeyframe() {
@@ -1636,8 +1902,97 @@
             drawCurve();
         }
 
+        function captureLockedPosesForFrame(frame) {
+            if(!robot || !motionData || !lockedParts.size) return;
+            applyMotionFrameToRobot(frame);
+            for(const [partName] of lockedParts.entries()) {
+                const pose = getPartWorldPose(partName);
+                if(pose) storeLockedPoseForFrame(partName, frame, pose);
+            }
+        }
+
+        function getFixHeightEndFrame() {
+            if(!motionData) return null;
+            const input = document.getElementById('fixHeightEndFrameInput');
+            const rawValue = input?.value;
+            const fallbackFrame = Math.min(currentFrame + 1, motionData.num_frames - 1);
+            const endFrame = rawValue === '' || rawValue === null || rawValue === undefined
+                ? fallbackFrame
+                : Math.trunc(Number(rawValue));
+            if(input && (rawValue === '' || rawValue === null || rawValue === undefined)) {
+                input.value = String(fallbackFrame);
+            }
+            return endFrame;
+        }
+
+        function syncFixHeightEndFrameInput() {
+            const input = document.getElementById('fixHeightEndFrameInput');
+            if(!input || !motionData) return;
+            input.max = String(motionData.num_frames - 1);
+            const currentValue = Number(input.value);
+            if(input.value === '' || !Number.isFinite(currentValue) || currentValue <= currentFrame) {
+                input.value = String(Math.min(currentFrame + 1, motionData.num_frames - 1));
+            }
+        }
+
+        function fixSelectedPartPositionToFrameRange() {
+            if(!robot || !motionData) return alert('Load robot and motion first');
+            if(!selectedPartName || !endEffectors.has(selectedPartName)) return alert('Select a part first');
+            if(currentFrame >= motionData.num_frames - 1) return alert('Current frame has no following frames');
+
+            const sourceFrame = currentFrame;
+            const endFrame = getFixHeightEndFrame();
+            if(!Number.isFinite(endFrame)) return alert('Enter a valid end frame');
+            if(endFrame <= sourceFrame) return alert('End frame must be after the current frame');
+            if(endFrame >= motionData.num_frames) return alert(`End frame must be ${motionData.num_frames - 1} or earlier`);
+            const meta = endEffectors.get(selectedPartName);
+
+            applyMotionFrameToRobot(sourceFrame);
+            const sourcePose = getPartWorldPose(selectedPartName);
+            if(!sourcePose) {
+                update3DRobot(sourceFrame);
+                return alert(`Could not read ${meta?.label || selectedPartName} position`);
+            }
+            const fixedPosition = sourcePose.position.clone();
+
+            const adjustedFrames = [];
+            pushUndoState();
+            for(let frame = sourceFrame + 1; frame <= endFrame; frame++) {
+                if(!motionData.base_pos_w?.[frame]) continue;
+                applyMotionFrameToRobot(frame);
+                const framePose = getPartWorldPose(selectedPartName);
+                if(!framePose) continue;
+                const delta = fixedPosition.clone().sub(framePose.position);
+                if(!Number.isFinite(delta.x) || !Number.isFinite(delta.y) || !Number.isFinite(delta.z)) continue;
+                motionData.base_pos_w[frame][0] += delta.x;
+                motionData.base_pos_w[frame][1] += delta.y;
+                motionData.base_pos_w[frame][2] += delta.z;
+                for(let axis = 0; axis < 3; axis++) getChannelKeyframes('pos', axis).add(frame);
+                captureLockedPosesForFrame(frame);
+                adjustedFrames.push(frame);
+            }
+
+            if(!adjustedFrames.length) {
+                undoStack.pop();
+                update3DRobot(sourceFrame);
+                return alert('No frames were adjusted');
+            }
+            for(let axis = 0; axis < 3; axis++) getChannelKeyframes('pos', axis).add(sourceFrame);
+
+            update3DRobot(sourceFrame);
+            drawCurve();
+            const positionText = [fixedPosition.x, fixedPosition.y, fixedPosition.z]
+                .map((value) => value.toFixed(3))
+                .join(', ');
+            document.getElementById('partStatusMsg').innerText =
+                `${meta?.label || selectedPartName} XYZ fixed on frames ${sourceFrame + 1}-${endFrame} (${positionText})`;
+            const baseStatus = document.getElementById('statusMsg').dataset.baseStatus || 'Motion loaded';
+            document.getElementById('statusMsg').innerText =
+                `${baseStatus} | fixed ${meta?.label || selectedPartName} XYZ ${sourceFrame}->${endFrame}`;
+        }
+
         scene.add(transformControls);
-        transformControls.setMode('translate');
+        setTransformMode('translate');
         transformControls.setSize(0.75);
         transformControls.visible = false;
         transformControls.addEventListener('dragging-changed', (event) => {
@@ -1705,33 +2060,49 @@
         }, true);
 
         window.addEventListener('keydown', (event) => {
-            if(event.key.toLowerCase() === 'g' && selectedPartName) transformControls.setMode('translate');
-            if(event.key.toLowerCase() === 'r' && selectedPartName) transformControls.setMode('rotate');
+            if(event.key.toLowerCase() === 'g' && selectedPartName) setTransformMode('translate');
+            if(event.key.toLowerCase() === 'r' && selectedPartName) setTransformMode('rotate');
         });
 
         document.addEventListener('pointerdown', (event) => {
             const lockBtn = document.getElementById('lockPartBtn');
             const unlockBtn = document.getElementById('unlockPartBtn');
+            const fixHeightBtn = document.getElementById('fixHeightRangeBtn');
+            const fixHeightInput = document.getElementById('fixHeightEndFrameInput');
             const saveBtn = document.getElementById('saveBtn');
             const targetDesc = describeEventTarget(event);
             const overLock = isPointInsideElement(event, lockBtn);
             const overUnlock = isPointInsideElement(event, unlockBtn);
+            const overFixHeight = isPointInsideElement(event, fixHeightBtn);
+            const overFixHeightInput = isPointInsideElement(event, fixHeightInput);
             const overSave = isPointInsideElement(event, saveBtn);
-            if(overLock || overUnlock || overSave || targetDesc.includes('#lockPartBtn') || targetDesc.includes('#unlockPartBtn') || targetDesc.includes('#saveBtn')) {
+            if(overLock || overUnlock || overFixHeight || overFixHeightInput || overSave || targetDesc.includes('#lockPartBtn') || targetDesc.includes('#unlockPartBtn') || targetDesc.includes('#fixHeightRangeBtn') || targetDesc.includes('#fixHeightEndFrameInput') || targetDesc.includes('#saveBtn')) {
                 debugLog('button_pointerdown', {
                     target: targetDesc,
                     overLock,
                     overUnlock,
+                    overFixHeight,
+                    overFixHeightInput,
                     overSave,
                     x: event.clientX,
                     y: event.clientY,
                 });
+                if(overFixHeightInput || targetDesc.includes('#fixHeightEndFrameInput')) {
+                    event.stopPropagation();
+                    return;
+                }
                 if(overLock || targetDesc.includes('#lockPartBtn')) {
                     handleLockPartAction('document_pointerdown', event);
                     return;
                 }
                 if(overUnlock || targetDesc.includes('#unlockPartBtn')) {
                     handleUnlockPartAction('document_pointerdown', event);
+                    return;
+                }
+                if(overFixHeight || targetDesc.includes('#fixHeightRangeBtn')) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    fixSelectedPartPositionToFrameRange();
                     return;
                 }
                 if(overSave || targetDesc.includes('#saveBtn')) {
@@ -1840,6 +2211,7 @@
         function animate() {
             requestAnimationFrame(animate);
             controls.update();
+            updateSmoothOrbitZoom();
             renderer.render(scene, camera);
 
             // CONTINUOUS EDITING (Up/Down Holding)
@@ -1912,6 +2284,7 @@
             const fd = new FormData();
             fd.append('file', e.target.files[0]);
             fd.append('urdf_name', document.getElementById('urdfName').value.trim());
+            fd.append('csv_quat_order', document.getElementById('csvQuatOrder').value);
             try {
                 const res = await fetch('/upload_motion', { method:'POST', body:fd });
                 const data = await res.json();
@@ -1933,6 +2306,9 @@
                 let statusText = data.inferred_joint_names
                     ? `${data.num_frames} frames (${formatLabel}, joint names inferred)`
                     : `${data.num_frames} frames (${formatLabel})`;
+                if(data.source_format === 'csv' && data.csv_quat_order) {
+                    statusText += ` | quat ${data.csv_quat_order}`;
+                }
                 if(data.joint_mapping_note) statusText += ` | ${data.joint_mapping_note}`;
                 document.getElementById('statusMsg').dataset.baseStatus = statusText;
                 document.getElementById('statusMsg').innerText = statusText;
@@ -1940,6 +2316,12 @@
                 
                 slider.max = data.num_frames - 1;
                 slider.value = 0;
+                const fixHeightEndInput = document.getElementById('fixHeightEndFrameInput');
+                if(fixHeightEndInput) {
+                    fixHeightEndInput.min = '0';
+                    fixHeightEndInput.max = String(data.num_frames - 1);
+                    fixHeightEndInput.value = String(Math.min(1, data.num_frames - 1));
+                }
                 const initKeyframes = (type, index) => {
                     keyframesByChannel[getChannelKey(type, index)] = new Set([0, data.num_frames - 1]);
                 };
@@ -2070,14 +2452,32 @@
         document.getElementById('smoothSegmentBtn').addEventListener('click', () => smoothAroundCurrentKeyframe());
         document.getElementById('interpolateBtn').addEventListener('click', () => interpolateBetweenKeys());
         document.getElementById('alignAfterKeyBtn').addEventListener('click', () => alignAfterCurrentKeyframe());
-        document.getElementById('selectAllBtn').addEventListener('click', () => selectAllChannels());
-        document.getElementById('clearSelectionBtn').addEventListener('click', () => clearChannelSelection());
+        document.getElementById('mirrorRangeBtn').addEventListener('click', () => mirrorSelectedJointsAcrossRange());
+        document.getElementById('selectAllBtn')?.addEventListener('click', () => selectAllChannels());
+        document.getElementById('clearSelectionBtn')?.addEventListener('click', () => clearChannelSelection());
         document.getElementById('lockPartBtn').addEventListener('click', (event) => handleLockPartAction('click', event));
         document.getElementById('unlockPartBtn').addEventListener('click', (event) => handleUnlockPartAction('click', event));
         document.getElementById('lockPartBtn').addEventListener('pointerdown', (event) => handleLockPartAction('pointerdown', event));
         document.getElementById('unlockPartBtn').addEventListener('pointerdown', (event) => handleUnlockPartAction('pointerdown', event));
         document.getElementById('lockPartBtn').onclick = (event) => handleLockPartAction('onclick', event);
         document.getElementById('unlockPartBtn').onclick = (event) => handleUnlockPartAction('onclick', event);
+        document.getElementById('fixHeightRangeBtn').addEventListener('click', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            fixSelectedPartPositionToFrameRange();
+        });
+        document.getElementById('fixHeightRangeBtn').addEventListener('pointerdown', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            fixSelectedPartPositionToFrameRange();
+        });
+        document.getElementById('fixHeightRangeBtn').onclick = (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            fixSelectedPartPositionToFrameRange();
+        };
+        document.getElementById('moveRobotBtn').addEventListener('click', () => activateWholeRobotTransform('translate'));
+        document.getElementById('rotateRobotBtn').addEventListener('click', () => activateWholeRobotTransform('rotate'));
         document.getElementById('keyframesOnlyToggle').addEventListener('change', (e) => {
             keyframesOnlyView = e.target.checked;
             drawCurve();
@@ -2086,12 +2486,17 @@
             interpolationMode = e.target.value;
         });
 
-        function update3DRobot(f) {
+        function update3DRobot(f, { enforceLocks = true } = {}) {
             if(!robot || !motionData) return;
             currentFrame = f;
             document.getElementById('frameDisplay').innerText = f;
             slider.value = f;
+            syncFixHeightEndFrameInput();
             applyMotionFrameToRobot(f);
+            if(enforceLocks && lockedParts.size && !isTransformDragging && !isCtrlDraggingPart) {
+                solveConstraintsForFrame(f);
+                applyMotionFrameToRobot(f);
+            }
             if(selectedPartName && endEffectors.has(selectedPartName) && !isTransformDragging) {
                 syncTransformTargetToPart(selectedPartName);
             }
@@ -2099,7 +2504,10 @@
         }
 
         function getDownloadButtonLabel() {
-            return motionData?.source_format === 'csv' ? 'Download Motion CSV' : 'Download Motion NPZ';
+            const format = motionData?.source_format;
+            if(format === 'csv') return 'Download Motion CSV';
+            if(format === 'pkl') return 'Download Motion PKL';
+            return 'Download Motion NPZ';
         }
 
         function getFilenameFromDisposition(headerValue) {
@@ -2136,7 +2544,9 @@
                 a.href = url;
                 a.download = getFilenameFromDisposition(res.headers.get('Content-Disposition'))
                     || motionData.original_filename
-                    || (motionData?.source_format === 'csv' ? 'edited_motion.csv' : 'edited_motion.npz');
+                    || (motionData?.source_format === 'csv'
+                        ? 'edited_motion.csv'
+                        : (motionData?.source_format === 'pkl' ? 'edited_motion.pkl' : 'edited_motion.npz'));
                 document.body.appendChild(a);
                 a.click();
                 a.remove();

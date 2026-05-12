@@ -193,6 +193,9 @@
             <button id="moveRobotBtn" style="flex:1;">Move Robot</button>
             <button id="rotateRobotBtn" style="flex:1;">Rotate Robot</button>
         </div>
+        <div style="display:flex; gap:6px; margin-top:6px;">
+            <button id="extendRotationRangeBtn" style="flex:1;">Extend Rot Range</button>
+        </div>
         <div style="font-weight:bold; margin-top:6px;">Channels</div>
         <div id="jointListContainer"></div>
     </div>
@@ -639,6 +642,8 @@
         let isTransformDragging = false;
         let isCtrlDraggingPart = false;
         let activeTransformMode = 'translate';
+        let rootTransformDragStart = null;
+        let isSavingMotion = false;
         const lockedPartHelperGroup = new THREE.Group();
         const ikTargetObject = new THREE.Object3D();
         const transformControls = new TransformControls(camera, renderer.domElement);
@@ -1040,6 +1045,15 @@
             };
         }
 
+        function getRootMotionPose(frame = currentFrame) {
+            if(!motionData?.base_pos_w?.[frame] || !motionData?.base_quat_w?.[frame]) return null;
+            const p = motionData.base_pos_w[frame];
+            return {
+                position: new THREE.Vector3(p[0], p[1], p[2]),
+                quaternion: baseQuatFromRaw(motionData.base_quat_w[frame]),
+            };
+        }
+
         function setConstraintWarning(message = '') {
             constraintWarning = message;
             const baseStatus = document.getElementById('statusMsg').dataset.baseStatus || 'No motion loaded';
@@ -1047,7 +1061,7 @@
         }
 
         function syncTransformTargetToPart(partName) {
-            const pose = getPartWorldPose(partName);
+            const pose = isRootMovablePart(partName) ? getRootMotionPose(currentFrame) : getPartWorldPose(partName);
             if(!pose) return;
             suppressTransformEvent = true;
             ikTargetObject.position.copy(pose.position);
@@ -1991,6 +2005,87 @@
                 `${baseStatus} | fixed ${meta?.label || selectedPartName} XYZ ${sourceFrame}->${endFrame}`;
         }
 
+        function captureRootTransformDragStart() {
+            const rootPartName = getRootPartName();
+            if(!rootPartName || !selectedPartName || !isRootMovablePart(selectedPartName)) {
+                rootTransformDragStart = null;
+                return;
+            }
+            const pose = getRootMotionPose(currentFrame);
+            rootTransformDragStart = pose ? {
+                frame: currentFrame,
+                partName: rootPartName,
+                position: pose.position.toArray(),
+                quaternion: rawFromBaseQuat(pose.quaternion),
+            } : null;
+        }
+
+        function extendCurrentRobotRotationToFrameRange() {
+            if(!robot || !motionData) return alert('Load robot and motion first');
+            if(currentFrame >= motionData.num_frames - 1) return alert('Current frame has no following frames');
+            const sourceFrame = currentFrame;
+            const endFrame = getFixHeightEndFrame();
+            if(!Number.isFinite(endFrame)) return alert('Enter a valid end frame');
+            if(endFrame <= sourceFrame) return alert('End frame must be after the current frame');
+            if(endFrame >= motionData.num_frames) return alert(`End frame must be ${motionData.num_frames - 1} or earlier`);
+
+            const sourcePose = getRootMotionPose(sourceFrame);
+            if(!sourcePose) return alert('Could not read current root pose');
+
+            const startPose = rootTransformDragStart?.frame === sourceFrame
+                ? {
+                    position: new THREE.Vector3().fromArray(rootTransformDragStart.position),
+                    quaternion: baseQuatFromRaw(rootTransformDragStart.quaternion),
+                }
+                : null;
+            if(!startPose) {
+                return alert('Rotate the robot on the current frame first, then extend the rotation range.');
+            }
+
+            const rotationDelta = sourcePose.quaternion.clone().multiply(startPose.quaternion.clone().invert()).normalize();
+            const adjustedFrames = [];
+            pushUndoState();
+
+            for(let frame = sourceFrame + 1; frame <= endFrame; frame++) {
+                if(!motionData.base_pos_w?.[frame] || !motionData.base_quat_w?.[frame]) continue;
+                const originalPos = new THREE.Vector3().fromArray(motionData.base_pos_w[frame]);
+                const originalQuat = baseQuatFromRaw(motionData.base_quat_w[frame]);
+                const nextPos = originalPos
+                    .sub(startPose.position)
+                    .applyQuaternion(rotationDelta)
+                    .add(sourcePose.position);
+                const nextQuat = rotationDelta.clone().multiply(originalQuat).normalize();
+
+                motionData.base_pos_w[frame] = [nextPos.x, nextPos.y, nextPos.z];
+                motionData.base_quat_w[frame] = rawFromBaseQuat(nextQuat);
+                for(let axis = 0; axis < 3; axis++) {
+                    getChannelKeyframes('pos', axis).add(frame);
+                    getChannelKeyframes('rot', axis).add(frame);
+                }
+                captureLockedPosesForFrame(frame);
+                adjustedFrames.push(frame);
+            }
+
+            if(!adjustedFrames.length) {
+                undoStack.pop();
+                update3DRobot(sourceFrame);
+                return alert('No frames were adjusted');
+            }
+            for(let axis = 0; axis < 3; axis++) {
+                getChannelKeyframes('pos', axis).add(sourceFrame);
+                getChannelKeyframes('rot', axis).add(sourceFrame);
+            }
+
+            update3DRobot(sourceFrame);
+            drawCurve();
+            rootTransformDragStart = null;
+            const baseStatus = document.getElementById('statusMsg').dataset.baseStatus || 'Motion loaded';
+            document.getElementById('partStatusMsg').innerText =
+                `Robot rotation extended on frames ${sourceFrame + 1}-${endFrame}`;
+            document.getElementById('statusMsg').innerText =
+                `${baseStatus} | extended robot rotation ${sourceFrame}->${endFrame}`;
+        }
+
         scene.add(transformControls);
         setTransformMode('translate');
         transformControls.setSize(0.75);
@@ -2004,6 +2099,7 @@
                     selectChannelsForPart(selectedPartName, { markKeyframe: true });
                     drawCurve();
                 }
+                captureRootTransformDragStart();
                 pushUndoState();
             }
         });
@@ -2069,21 +2165,18 @@
             const unlockBtn = document.getElementById('unlockPartBtn');
             const fixHeightBtn = document.getElementById('fixHeightRangeBtn');
             const fixHeightInput = document.getElementById('fixHeightEndFrameInput');
-            const saveBtn = document.getElementById('saveBtn');
             const targetDesc = describeEventTarget(event);
             const overLock = isPointInsideElement(event, lockBtn);
             const overUnlock = isPointInsideElement(event, unlockBtn);
             const overFixHeight = isPointInsideElement(event, fixHeightBtn);
             const overFixHeightInput = isPointInsideElement(event, fixHeightInput);
-            const overSave = isPointInsideElement(event, saveBtn);
-            if(overLock || overUnlock || overFixHeight || overFixHeightInput || overSave || targetDesc.includes('#lockPartBtn') || targetDesc.includes('#unlockPartBtn') || targetDesc.includes('#fixHeightRangeBtn') || targetDesc.includes('#fixHeightEndFrameInput') || targetDesc.includes('#saveBtn')) {
+            if(overLock || overUnlock || overFixHeight || overFixHeightInput || targetDesc.includes('#lockPartBtn') || targetDesc.includes('#unlockPartBtn') || targetDesc.includes('#fixHeightRangeBtn') || targetDesc.includes('#fixHeightEndFrameInput')) {
                 debugLog('button_pointerdown', {
                     target: targetDesc,
                     overLock,
                     overUnlock,
                     overFixHeight,
                     overFixHeightInput,
-                    overSave,
                     x: event.clientX,
                     y: event.clientY,
                 });
@@ -2103,10 +2196,6 @@
                     event.preventDefault();
                     event.stopPropagation();
                     fixSelectedPartPositionToFrameRange();
-                    return;
-                }
-                if(overSave || targetDesc.includes('#saveBtn')) {
-                    handleSaveMotionAction('document_pointerdown', event);
                     return;
                 }
             }
@@ -2476,6 +2565,11 @@
             event.stopPropagation();
             fixSelectedPartPositionToFrameRange();
         };
+        document.getElementById('extendRotationRangeBtn').addEventListener('click', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            extendCurrentRobotRotationToFrameRange();
+        });
         document.getElementById('moveRobotBtn').addEventListener('click', () => activateWholeRobotTransform('translate'));
         document.getElementById('rotateRobotBtn').addEventListener('click', () => activateWholeRobotTransform('rotate'));
         document.getElementById('keyframesOnlyToggle').addEventListener('change', (e) => {
@@ -2520,6 +2614,8 @@
 
         async function saveMotionFile() {
             if(!motionData) return alert("No data");
+            if(isSavingMotion) return;
+            isSavingMotion = true;
             const btn = document.getElementById('saveBtn'); btn.innerText="Saving..."; btn.disabled=true;
             debugLog('save_motion_clicked', {
                 sourceFormat: motionData?.source_format || 'npz',
@@ -2559,6 +2655,7 @@
             } finally {
                 btn.innerText = getDownloadButtonLabel();
                 btn.disabled = false;
+                isSavingMotion = false;
             }
         }
 
@@ -2572,8 +2669,6 @@
         }
 
         document.getElementById('saveBtn').addEventListener('click', (event) => handleSaveMotionAction('click', event));
-        document.getElementById('saveBtn').addEventListener('pointerdown', (event) => handleSaveMotionAction('pointerdown', event));
-        document.getElementById('saveBtn').onclick = (event) => handleSaveMotionAction('onclick', event);
         window.addEventListener('resize', () => { renderer.setSize(window.innerWidth,window.innerHeight); camera.aspect=window.innerWidth/window.innerHeight; camera.updateProjectionMatrix(); resizeEditor(); });
         window.lockSelectedPart = lockSelectedPart;
         window.unlockSelectedPart = unlockSelectedPart;

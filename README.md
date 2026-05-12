@@ -144,7 +144,8 @@ http://127.0.0.1:5000
 - `End frame` 输入框：设置 `Fix XYZ Range` 的结束帧。结束帧必须大于当前帧，并且不能超过动作最后一帧。
 - `Fix XYZ Range`：把当前选中部件在当前帧的世界 XYZ 位置固定到后续一段帧范围。工具会通过调整 Base 位置，让该部件在 `当前帧 + 1` 到 `End frame` 之间尽量保持相同世界位置。适合处理脚底滑动。
 - `Move Robot`：进入整机平移模式，显示 3D gizmo，用来移动机器人根节点位置。
-- `Rotate Robot`：进入整机旋转模式，显示 3D gizmo，用来旋转机器人根节点姿态。
+- `Rotate Robot`：进入整机旋转模式，显示 3D gizmo，用来以机器人根节点为圆心旋转根节点姿态。
+- `Extend Rot Range`：在当前帧用 `Rotate Robot` 旋转后，把这次整机旋转增量延续应用到 `当前帧 + 1` 到 `End frame`。后续 Base 位置会围绕当前帧根节点一起旋转，Base 姿态也会叠加同样的旋转。
 
 ### Channels 通道区
 

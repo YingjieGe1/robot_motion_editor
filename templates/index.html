@@ -185,9 +185,12 @@
             <button id="lockPartBtn" style="flex:1;">Lock Part</button>
             <button id="unlockPartBtn" style="flex:1;">Unlock Part</button>
         </div>
-        <div style="display:flex; gap:6px; margin-top:6px; align-items:center;">
-            <input type="number" id="fixHeightEndFrameInput" min="0" step="1" placeholder="End frame" style="flex:1; padding:6px; min-width:0;">
-            <button id="fixHeightRangeBtn" style="flex:1.2;">Fix XYZ Range</button>
+        <div style="display:flex; flex-direction:column; gap:6px; margin-top:6px;">
+            <input type="number" id="fixHeightEndFrameInput" min="0" step="1" placeholder="Target frame" style="flex:1; padding:6px; min-width:0;">
+            <div style="display:flex; gap:6px;">
+                <button id="fixHeightBackRangeBtn" style="flex:1;">Fix XYZ Back</button>
+                <button id="fixHeightRangeBtn" style="flex:1;">Fix XYZ Range</button>
+            </div>
         </div>
         <div style="display:flex; gap:6px; margin-top:6px;">
             <button id="moveRobotBtn" style="flex:1;">Move Robot</button>
@@ -644,6 +647,7 @@
         let activeTransformMode = 'translate';
         let rootTransformDragStart = null;
         let isSavingMotion = false;
+        let fixHeightRangeDirection = 1;
         const lockedPartHelperGroup = new THREE.Group();
         const ikTargetObject = new THREE.Object3D();
         const transformControls = new TransformControls(camera, renderer.domElement);
@@ -1925,40 +1929,67 @@
             }
         }
 
-        function getFixHeightEndFrame() {
+        function getFixHeightFallbackFrame(direction = fixHeightRangeDirection) {
+            if(!motionData) return null;
+            const lastFrame = motionData.num_frames - 1;
+            return direction < 0
+                ? Math.max(currentFrame - 1, 0)
+                : Math.min(currentFrame + 1, lastFrame);
+        }
+
+        function getFixHeightTargetFrame(direction = fixHeightRangeDirection, { correctDirection = false } = {}) {
             if(!motionData) return null;
             const input = document.getElementById('fixHeightEndFrameInput');
             const rawValue = input?.value;
-            const fallbackFrame = Math.min(currentFrame + 1, motionData.num_frames - 1);
-            const endFrame = rawValue === '' || rawValue === null || rawValue === undefined
+            const fallbackFrame = getFixHeightFallbackFrame(direction);
+            let targetFrame = rawValue === '' || rawValue === null || rawValue === undefined
                 ? fallbackFrame
                 : Math.trunc(Number(rawValue));
-            if(input && (rawValue === '' || rawValue === null || rawValue === undefined)) {
-                input.value = String(fallbackFrame);
+            const directionMismatch = direction < 0
+                ? targetFrame >= currentFrame
+                : targetFrame <= currentFrame;
+            if(correctDirection && directionMismatch) targetFrame = fallbackFrame;
+            if(input && (rawValue === '' || rawValue === null || rawValue === undefined || correctDirection && directionMismatch)) {
+                input.value = String(targetFrame);
             }
-            return endFrame;
+            return targetFrame;
         }
 
-        function syncFixHeightEndFrameInput() {
+        function getFixHeightEndFrame() {
+            return getFixHeightTargetFrame(1);
+        }
+
+        function setFixHeightRangeDirection(direction) {
+            fixHeightRangeDirection = direction < 0 ? -1 : 1;
+            syncFixHeightEndFrameInput({ correctDirection: true });
+        }
+
+        function syncFixHeightEndFrameInput({ correctDirection = true } = {}) {
             const input = document.getElementById('fixHeightEndFrameInput');
             if(!input || !motionData) return;
             input.max = String(motionData.num_frames - 1);
             const currentValue = Number(input.value);
-            if(input.value === '' || !Number.isFinite(currentValue) || currentValue <= currentFrame) {
-                input.value = String(Math.min(currentFrame + 1, motionData.num_frames - 1));
+            const lastFrame = motionData.num_frames - 1;
+            const directionMismatch = fixHeightRangeDirection < 0
+                ? currentValue >= currentFrame
+                : currentValue <= currentFrame;
+            if(input.value === '' || !Number.isFinite(currentValue) || currentValue < 0 || currentValue > lastFrame || correctDirection && directionMismatch) {
+                input.value = String(getFixHeightFallbackFrame(fixHeightRangeDirection));
             }
         }
 
-        function fixSelectedPartPositionToFrameRange() {
+        function fixSelectedPartPositionToFrameRange(direction = 1) {
             if(!robot || !motionData) return alert('Load robot and motion first');
             if(!selectedPartName || !endEffectors.has(selectedPartName)) return alert('Select a part first');
-            if(currentFrame >= motionData.num_frames - 1) return alert('Current frame has no following frames');
+            if(direction > 0 && currentFrame >= motionData.num_frames - 1) return alert('Current frame has no following frames');
+            if(direction < 0 && currentFrame <= 0) return alert('Current frame has no previous frames');
 
             const sourceFrame = currentFrame;
-            const endFrame = getFixHeightEndFrame();
-            if(!Number.isFinite(endFrame)) return alert('Enter a valid end frame');
-            if(endFrame <= sourceFrame) return alert('End frame must be after the current frame');
-            if(endFrame >= motionData.num_frames) return alert(`End frame must be ${motionData.num_frames - 1} or earlier`);
+            const targetFrame = getFixHeightTargetFrame(direction, { correctDirection: true });
+            if(!Number.isFinite(targetFrame)) return alert('Enter a valid target frame');
+            if(targetFrame < 0 || targetFrame >= motionData.num_frames) return alert(`Target frame must be between 0 and ${motionData.num_frames - 1}`);
+            if(direction > 0 && targetFrame <= sourceFrame) return alert('Target frame must be after the current frame');
+            if(direction < 0 && targetFrame >= sourceFrame) return alert('Target frame must be before the current frame');
             const meta = endEffectors.get(selectedPartName);
 
             applyMotionFrameToRobot(sourceFrame);
@@ -1971,7 +2002,7 @@
 
             const adjustedFrames = [];
             pushUndoState();
-            for(let frame = sourceFrame + 1; frame <= endFrame; frame++) {
+            for(let frame = sourceFrame + direction; direction > 0 ? frame <= targetFrame : frame >= targetFrame; frame += direction) {
                 if(!motionData.base_pos_w?.[frame]) continue;
                 applyMotionFrameToRobot(frame);
                 const framePose = getPartWorldPose(selectedPartName);
@@ -1998,11 +2029,13 @@
             const positionText = [fixedPosition.x, fixedPosition.y, fixedPosition.z]
                 .map((value) => value.toFixed(3))
                 .join(', ');
+            const adjustedStartFrame = Math.min(...adjustedFrames);
+            const adjustedEndFrame = Math.max(...adjustedFrames);
             document.getElementById('partStatusMsg').innerText =
-                `${meta?.label || selectedPartName} XYZ fixed on frames ${sourceFrame + 1}-${endFrame} (${positionText})`;
+                `${meta?.label || selectedPartName} XYZ fixed on frames ${adjustedStartFrame}-${adjustedEndFrame} (${positionText})`;
             const baseStatus = document.getElementById('statusMsg').dataset.baseStatus || 'Motion loaded';
             document.getElementById('statusMsg').innerText =
-                `${baseStatus} | fixed ${meta?.label || selectedPartName} XYZ ${sourceFrame}->${endFrame}`;
+                `${baseStatus} | fixed ${meta?.label || selectedPartName} XYZ ${sourceFrame}->${targetFrame}`;
         }
 
         function captureRootTransformDragStart() {
@@ -2024,7 +2057,7 @@
             if(!robot || !motionData) return alert('Load robot and motion first');
             if(currentFrame >= motionData.num_frames - 1) return alert('Current frame has no following frames');
             const sourceFrame = currentFrame;
-            const endFrame = getFixHeightEndFrame();
+            const endFrame = getFixHeightTargetFrame(1, { correctDirection: true });
             if(!Number.isFinite(endFrame)) return alert('Enter a valid end frame');
             if(endFrame <= sourceFrame) return alert('End frame must be after the current frame');
             if(endFrame >= motionData.num_frames) return alert(`End frame must be ${motionData.num_frames - 1} or earlier`);
@@ -2164,18 +2197,21 @@
             const lockBtn = document.getElementById('lockPartBtn');
             const unlockBtn = document.getElementById('unlockPartBtn');
             const fixHeightBtn = document.getElementById('fixHeightRangeBtn');
+            const fixHeightBackBtn = document.getElementById('fixHeightBackRangeBtn');
             const fixHeightInput = document.getElementById('fixHeightEndFrameInput');
             const targetDesc = describeEventTarget(event);
             const overLock = isPointInsideElement(event, lockBtn);
             const overUnlock = isPointInsideElement(event, unlockBtn);
             const overFixHeight = isPointInsideElement(event, fixHeightBtn);
+            const overFixHeightBack = isPointInsideElement(event, fixHeightBackBtn);
             const overFixHeightInput = isPointInsideElement(event, fixHeightInput);
-            if(overLock || overUnlock || overFixHeight || overFixHeightInput || targetDesc.includes('#lockPartBtn') || targetDesc.includes('#unlockPartBtn') || targetDesc.includes('#fixHeightRangeBtn') || targetDesc.includes('#fixHeightEndFrameInput')) {
+            if(overLock || overUnlock || overFixHeight || overFixHeightBack || overFixHeightInput || targetDesc.includes('#lockPartBtn') || targetDesc.includes('#unlockPartBtn') || targetDesc.includes('#fixHeightRangeBtn') || targetDesc.includes('#fixHeightBackRangeBtn') || targetDesc.includes('#fixHeightEndFrameInput')) {
                 debugLog('button_pointerdown', {
                     target: targetDesc,
                     overLock,
                     overUnlock,
                     overFixHeight,
+                    overFixHeightBack,
                     overFixHeightInput,
                     x: event.clientX,
                     y: event.clientY,
@@ -2195,7 +2231,15 @@
                 if(overFixHeight || targetDesc.includes('#fixHeightRangeBtn')) {
                     event.preventDefault();
                     event.stopPropagation();
-                    fixSelectedPartPositionToFrameRange();
+                    setFixHeightRangeDirection(1);
+                    fixSelectedPartPositionToFrameRange(1);
+                    return;
+                }
+                if(overFixHeightBack || targetDesc.includes('#fixHeightBackRangeBtn')) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setFixHeightRangeDirection(-1);
+                    fixSelectedPartPositionToFrameRange(-1);
                     return;
                 }
             }
@@ -2405,6 +2449,7 @@
                 
                 slider.max = data.num_frames - 1;
                 slider.value = 0;
+                fixHeightRangeDirection = 1;
                 const fixHeightEndInput = document.getElementById('fixHeightEndFrameInput');
                 if(fixHeightEndInput) {
                     fixHeightEndInput.min = '0';
@@ -2550,24 +2595,34 @@
         document.getElementById('unlockPartBtn').addEventListener('pointerdown', (event) => handleUnlockPartAction('pointerdown', event));
         document.getElementById('lockPartBtn').onclick = (event) => handleLockPartAction('onclick', event);
         document.getElementById('unlockPartBtn').onclick = (event) => handleUnlockPartAction('onclick', event);
-        document.getElementById('fixHeightRangeBtn').addEventListener('click', (event) => {
+        const handleFixHeightBackRange = (event) => {
             event.preventDefault();
             event.stopPropagation();
-            fixSelectedPartPositionToFrameRange();
+            setFixHeightRangeDirection(-1);
+            fixSelectedPartPositionToFrameRange(-1);
+        };
+        const handleFixHeightForwardRange = (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setFixHeightRangeDirection(1);
+            fixSelectedPartPositionToFrameRange(1);
+        };
+        document.getElementById('fixHeightBackRangeBtn').addEventListener('click', handleFixHeightBackRange);
+        document.getElementById('fixHeightBackRangeBtn').addEventListener('pointerdown', handleFixHeightBackRange);
+        document.getElementById('fixHeightBackRangeBtn').onclick = handleFixHeightBackRange;
+        document.getElementById('fixHeightRangeBtn').addEventListener('click', (event) => {
+            handleFixHeightForwardRange(event);
         });
         document.getElementById('fixHeightRangeBtn').addEventListener('pointerdown', (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            fixSelectedPartPositionToFrameRange();
+            handleFixHeightForwardRange(event);
         });
         document.getElementById('fixHeightRangeBtn').onclick = (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            fixSelectedPartPositionToFrameRange();
+            handleFixHeightForwardRange(event);
         };
         document.getElementById('extendRotationRangeBtn').addEventListener('click', (event) => {
             event.preventDefault();
             event.stopPropagation();
+            setFixHeightRangeDirection(1);
             extendCurrentRobotRotationToFrameRange();
         });
         document.getElementById('moveRobotBtn').addEventListener('click', () => activateWholeRobotTransform('translate'));

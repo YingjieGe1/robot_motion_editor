@@ -72,6 +72,8 @@
         button.active { background-color: #004b9b; box-shadow: inset 0 0 0 2px rgba(255,255,255,0.65); }
         button.success { background-color: #28a745; }
         button.warning { background-color: #ffc107; color: #000; }
+        button.danger { background-color: #dc3545; }
+        button.danger:hover { background-color: #b02a37; }
 
         #jointListContainer {
             max-height: 300px; overflow-y: auto; border: 1px solid #ccc; background: #f9f9f9;
@@ -136,6 +138,7 @@
             <button id="interpolateBtn" style="flex:1;">Interpolate Keys</button>
             <button id="alignAfterKeyBtn" style="flex:1;">Align After Key</button>
             <button id="mirrorRangeBtn" style="flex:1;">Mirror L/R Range</button>
+            <button class="danger" id="deleteAllKeysBtn" style="flex:1;">Delete All Keyframes</button>
         </div>
         <div style="display:flex; gap:6px; margin-bottom:5px;">
             <button id="prevKeyBtn" style="flex:1;">Prev Key</button>
@@ -1624,6 +1627,17 @@
             }
         }
 
+        function deleteAllKeyframes() {
+            if(!motionData) return;
+            pushUndoState();
+            Object.keys(keyframesByChannel).forEach(key => {
+                keyframesByChannel[key].clear();
+            });
+            document.getElementById('statusMsg').innerText =
+                `${document.getElementById('statusMsg').dataset.baseStatus || 'Motion loaded'} | all keyframes deleted`;
+            drawCurve();
+        }
+
         function findAdjacentKeyframes(frame = currentFrame, type = activeType, index = activeIndex) {
             const keys = sortKeyframes(type, index);
             let prev = null;
@@ -2587,6 +2601,7 @@
         document.getElementById('interpolateBtn').addEventListener('click', () => interpolateBetweenKeys());
         document.getElementById('alignAfterKeyBtn').addEventListener('click', () => alignAfterCurrentKeyframe());
         document.getElementById('mirrorRangeBtn').addEventListener('click', () => mirrorSelectedJointsAcrossRange());
+        document.getElementById('deleteAllKeysBtn').addEventListener('click', () => deleteAllKeyframes());
         document.getElementById('selectAllBtn')?.addEventListener('click', () => selectAllChannels());
         document.getElementById('clearSelectionBtn')?.addEventListener('click', () => clearChannelSelection());
         document.getElementById('lockPartBtn').addEventListener('click', (event) => handleLockPartAction('click', event));

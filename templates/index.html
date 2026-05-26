@@ -203,6 +203,7 @@
             <button id="extendRotationRangeBtn" style="flex:1;">Extend Rot Range</button>
         </div>
         <div style="font-weight:bold; margin-top:6px;">Channels</div>
+        <button id="selectAllBtn">Select All Base + Joints</button>
         <div id="jointListContainer"></div>
     </div>
 
@@ -2539,8 +2540,9 @@
             motionData.joint_names.forEach((name, index) => {
                 selectedChannels.push(makeChannelRef('joint', index, name));
             });
-            activeType = 'joint';
-            activeIndex = 0;
+            const firstChannel = selectedChannels[0] || null;
+            activeType = firstChannel?.type || 'joint';
+            activeIndex = firstChannel?.index ?? -1;
             refreshChannelSelectionUI();
             drawCurve();
         }

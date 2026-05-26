@@ -12,6 +12,8 @@ app = Flask(__name__)
 UPLOADED_ARCHIVES = {}
 CSV_BASE_POS_DIM = 3
 CSV_BASE_QUAT_DIM = 4
+QPOS_BASE_POS_DIM = 3
+QPOS_BASE_QUAT_DIM = 4
 
 
 def _debug_print(tag, payload=None):
@@ -185,12 +187,48 @@ def _extract_first_available(data, *keys):
     return None
 
 
+def _extract_qpos(data):
+    return _extract_first_available(data, 'qpos')
+
+
+def _split_qpos(qpos):
+    qpos = np.asarray(qpos)
+    min_columns = QPOS_BASE_POS_DIM + QPOS_BASE_QUAT_DIM + 1
+    if qpos.ndim != 2 or qpos.shape[1] < min_columns:
+        raise ValueError(
+            f"QPOS motion must have at least {min_columns} columns: "
+            "3 base position + 4 base quaternion + joint columns"
+        )
+
+    base_end = QPOS_BASE_POS_DIM
+    quat_end = base_end + QPOS_BASE_QUAT_DIM
+    return {
+        'base_pos_w': qpos[:, :base_end],
+        'base_quat_w': qpos[:, base_end:quat_end],
+        'joint_pos': qpos[:, quat_end:],
+    }
+
+
 def _extract_joint_pos(data):
-    return _extract_first_available(data, 'joint_pos', 'dof_pos')
+    joint_pos = _extract_first_available(data, 'joint_pos', 'dof_pos')
+    if joint_pos is not None:
+        return joint_pos
+
+    qpos = _extract_qpos(data)
+    if qpos is None:
+        return None
+    return _split_qpos(qpos)['joint_pos']
 
 
 def _extract_base_pos(data):
-    return _extract_first_available(data, 'base_pos_w', 'root_pos')
+    base_pos = _extract_first_available(data, 'base_pos_w', 'root_pos')
+    if base_pos is not None:
+        return base_pos
+
+    qpos = _extract_qpos(data)
+    if qpos is None:
+        return None
+    return _split_qpos(qpos)['base_pos_w']
 
 
 def _extract_base_quat(data):
@@ -202,6 +240,9 @@ def _extract_base_quat(data):
             # Many source motion files store quaternions as xyzw, while the editor uses wxyz.
             return root_rot[:, [3, 0, 1, 2]]
         return root_rot
+    qpos = _extract_qpos(data)
+    if qpos is not None:
+        return _split_qpos(qpos)['base_quat_w']
     return None
 
 
@@ -315,6 +356,21 @@ def _restore_original_archive(session, edited_data):
         key: np.array(value, copy=True) if isinstance(value, np.ndarray) else copy.deepcopy(value)
         for key, value in session['original_data'].items()
     }
+    archive_layout = session.get('archive_layout', 'standard_npz')
+
+    if archive_layout == 'qpos_npz':
+        qpos = np.concatenate([
+            np.asarray(edited_data['base_pos_w']),
+            np.asarray(edited_data['base_quat_w']),
+            np.asarray(edited_data['joint_pos']),
+        ], axis=1)
+        original_data['qpos'] = _convert_to_original_dtype(qpos, original_data['qpos'])
+
+        if 'fps' in original_data and 'framerate' in edited_data:
+            original_data['fps'] = _restore_scalar_or_array(edited_data['framerate'], original_data['fps'])
+        if 'joint_names' in original_data and 'joint_names' in edited_data:
+            original_data['joint_names'] = np.asarray(edited_data['joint_names'], dtype=original_data['joint_names'].dtype)
+        return original_data
 
     if 'joint_pos' in original_data:
         original_data['joint_pos'] = _convert_to_original_dtype(edited_data['joint_pos'], original_data['joint_pos'])
@@ -394,6 +450,7 @@ def upload_motion():
                     inferred_joint_names = True
             framerate = float(csv_data['framerate'])
             archive_data = csv_data
+            archive_layout = 'csv'
         else:
             # Load the NPZ content directly from memory
             data = _load_pickle_motion(file) if upload_format == 'pkl' else np.load(file, allow_pickle=True)
@@ -411,6 +468,7 @@ def upload_motion():
             joint_names, inferred_joint_names = _infer_joint_names(data, request.form.get('urdf_name'))
             framerate = _extract_framerate(data)
             archive_data = _materialize_motion_data(data)
+            archive_layout = 'qpos_npz' if upload_format == 'npz' and _data_has(data, 'qpos') else 'standard_npz'
 
         urdf_joint_names = _safe_joint_names_from_urdf(request.form.get('urdf_name'))
         joint_mapping_note = None
@@ -432,6 +490,7 @@ def upload_motion():
             'original_data': archive_data,
             'original_filename': file.filename or _default_motion_filename(upload_format),
             'format': upload_format,
+            'archive_layout': archive_layout,
             'csv_quat_order': archive_data.get('quat_order') if upload_format == 'csv' else None,
         }
         

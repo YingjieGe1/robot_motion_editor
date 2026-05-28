@@ -129,6 +129,21 @@
             <small id="statusMsg" style="color:#666;">No motion loaded</small>
         </div>
         <button id="undoBtn" style="margin-bottom:5px;">Undo</button>
+        <div style="font-size:12px; background:#f6f6f6; padding:6px; margin-bottom:5px; border:1px solid #ddd;">
+            <div style="font-weight:bold; margin-bottom:5px;">Frame Edit</div>
+            <div style="display:flex; gap:6px; margin-bottom:5px;">
+                <input type="number" id="frameRangeStartInput" min="0" step="1" placeholder="Start frame" style="flex:1; padding:6px; min-width:0;">
+                <input type="number" id="frameRangeEndInput" min="0" step="1" placeholder="End frame" style="flex:1; padding:6px; min-width:0;">
+            </div>
+            <div style="display:flex; gap:6px; margin-bottom:5px;">
+                <input type="number" id="frameTargetCountInput" min="2" step="1" placeholder="Target frames" style="flex:1; padding:6px; min-width:0;">
+                <button id="resampleFramesBtn" style="flex:1;">Resample Frames</button>
+            </div>
+            <div style="display:flex; gap:6px;">
+                <button class="danger" id="deleteFramesBtn" style="flex:1;">Delete Frames</button>
+                <button id="copyFramesBtn" style="flex:1;">Copy Frames</button>
+            </div>
+        </div>
         <div style="display:flex; gap:6px; margin-bottom:5px;">
             <button class="warning" id="smoothBtn" style="flex:1;">Smooth Current Curve</button>
             <button class="warning" id="smoothSegmentBtn" style="flex:1;">Smooth Key Range</button>
@@ -465,6 +480,7 @@
             interpolationMode = snapshot.interpolationMode;
             document.getElementById('keyframesOnlyToggle').checked = keyframesOnlyView;
             document.getElementById('interpModeSelect').value = interpolationMode;
+            syncMotionTimelineBounds();
             refreshChannelSelectionUI();
             refreshPartSelectionUI();
             update3DRobot(currentFrame);
@@ -497,7 +513,7 @@
             const valRange = maxVal - minVal;
             const drawH = editorHeight - PAD_TOP - PAD_BOTTOM;
             const drawW = editorWidth - PAD_LEFT - PAD_RIGHT;
-            const stepX = drawW / (count - 1);
+            const stepX = count > 1 ? drawW / (count - 1) : 0;
             const getX = (i) => PAD_LEFT + i * stepX;
             const getY = (v) => PAD_TOP + drawH - ((v - minVal) / valRange * drawH);
 
@@ -1639,6 +1655,345 @@
             drawCurve();
         }
 
+        function cloneFrameRow(row) {
+            return Array.isArray(row) ? [...row] : row;
+        }
+
+        function cloneFrameRows(rows, start, end) {
+            return rows.slice(start, end + 1).map(cloneFrameRow);
+        }
+
+        function insertFrameRows(rows, insertAt, segment) {
+            return [
+                ...rows.slice(0, insertAt),
+                ...segment.map(cloneFrameRow),
+                ...rows.slice(insertAt),
+            ];
+        }
+
+        function deleteFrameRows(rows, start, end) {
+            return [
+                ...rows.slice(0, start),
+                ...rows.slice(end + 1),
+            ];
+        }
+
+        function replaceFrameRows(rows, start, end, segment) {
+            return [
+                ...rows.slice(0, start),
+                ...segment.map(cloneFrameRow),
+                ...rows.slice(end + 1),
+            ];
+        }
+
+        function recordFrameOperation(operation) {
+            if(!motionData) return;
+            if(!Array.isArray(motionData.frame_ops)) motionData.frame_ops = [];
+            motionData.frame_ops.push(operation);
+        }
+
+        function syncMotionTimelineBounds() {
+            if(!motionData) return;
+            const lastFrame = Math.max(0, motionData.num_frames - 1);
+            currentFrame = THREE.MathUtils.clamp(Math.trunc(currentFrame || 0), 0, lastFrame);
+            if(hoverIndex >= motionData.num_frames) hoverIndex = -1;
+            const sliderEl = document.getElementById('timelineSlider');
+            if(sliderEl) {
+                sliderEl.max = String(lastFrame);
+                sliderEl.value = String(currentFrame);
+            }
+            ['frameRangeStartInput', 'frameRangeEndInput'].forEach((id) => {
+                const input = document.getElementById(id);
+                if(!input) return;
+                input.min = '0';
+                input.max = String(lastFrame);
+            });
+            const targetInput = document.getElementById('frameTargetCountInput');
+            if(targetInput) targetInput.min = '2';
+            syncFixHeightEndFrameInput();
+        }
+
+        function parseFrameEditRange() {
+            if(!motionData) {
+                alert('Load motion first');
+                return null;
+            }
+            const startInput = document.getElementById('frameRangeStartInput');
+            const endInput = document.getElementById('frameRangeEndInput');
+            const startRaw = (startInput?.value || '').trim();
+            const endRaw = (endInput?.value || '').trim();
+            const start = startRaw === '' ? currentFrame : Number(startRaw);
+            const end = endRaw === '' ? currentFrame : Number(endRaw);
+            const lastFrame = motionData.num_frames - 1;
+            if(!Number.isInteger(start) || !Number.isInteger(end)) {
+                alert('Frame range must use integer frame numbers');
+                return null;
+            }
+            if(start < 0 || end < 0 || start > lastFrame || end > lastFrame) {
+                alert(`Frame range must be between 0 and ${lastFrame}`);
+                return null;
+            }
+            if(start > end) {
+                alert('Start frame must be less than or equal to end frame');
+                return null;
+            }
+            return { start, end, count: end - start + 1 };
+        }
+
+        function parseTargetFrameCount() {
+            const targetInput = document.getElementById('frameTargetCountInput');
+            const raw = (targetInput?.value || '').trim();
+            const targetCount = Number(raw);
+            if(!Number.isInteger(targetCount) || targetCount < 2) {
+                alert('Target frames must be an integer greater than or equal to 2');
+                return null;
+            }
+            return targetCount;
+        }
+
+        function remapKeyframesAfterDelete(start, end) {
+            const removedCount = end - start + 1;
+            Object.entries(keyframesByChannel).forEach(([key, frames]) => {
+                const remapped = new Set();
+                frames.forEach((frame) => {
+                    if(frame < start) remapped.add(frame);
+                    else if(frame > end) remapped.add(frame - removedCount);
+                });
+                keyframesByChannel[key] = remapped;
+            });
+        }
+
+        function remapKeyframesAfterCopyInsert(start, end, insertAt) {
+            const insertedCount = end - start + 1;
+            Object.entries(keyframesByChannel).forEach(([key, frames]) => {
+                const remapped = new Set();
+                frames.forEach((frame) => {
+                    if(frame >= insertAt) remapped.add(frame + insertedCount);
+                    else remapped.add(frame);
+                    if(frame >= start && frame <= end) {
+                        remapped.add(insertAt + frame - start);
+                    }
+                });
+                keyframesByChannel[key] = remapped;
+            });
+        }
+
+        function mapFrameIntoResampledRange(frame, start, end, targetCount) {
+            const sourceCount = end - start + 1;
+            if(sourceCount <= 1 || targetCount <= 1) return start;
+            return start + Math.round((frame - start) * (targetCount - 1) / (sourceCount - 1));
+        }
+
+        function remapKeyframesAfterResample(start, end, targetCount) {
+            const sourceCount = end - start + 1;
+            const delta = targetCount - sourceCount;
+            Object.entries(keyframesByChannel).forEach(([key, frames]) => {
+                const remapped = new Set();
+                frames.forEach((frame) => {
+                    if(frame < start) {
+                        remapped.add(frame);
+                    } else if(frame > end) {
+                        remapped.add(frame + delta);
+                    } else {
+                        remapped.add(mapFrameIntoResampledRange(frame, start, end, targetCount));
+                    }
+                });
+                keyframesByChannel[key] = remapped;
+            });
+        }
+
+        function cloneStoredPose(pose) {
+            return {
+                position: [...pose.position],
+                quaternion: [...pose.quaternion],
+            };
+        }
+
+        function remapLockedPosesAfterDelete(start, end) {
+            const removedCount = end - start + 1;
+            for(const [, entry] of lockedParts.entries()) {
+                const remapped = {};
+                Object.entries(entry?.posesByFrame || {}).forEach(([frameKey, pose]) => {
+                    const frame = Number(frameKey);
+                    if(!Number.isInteger(frame)) return;
+                    if(frame < start) remapped[String(frame)] = cloneStoredPose(pose);
+                    else if(frame > end) remapped[String(frame - removedCount)] = cloneStoredPose(pose);
+                });
+                entry.posesByFrame = remapped;
+            }
+        }
+
+        function remapLockedPosesAfterCopyInsert(start, end, insertAt) {
+            const insertedCount = end - start + 1;
+            for(const [, entry] of lockedParts.entries()) {
+                const remapped = {};
+                Object.entries(entry?.posesByFrame || {}).forEach(([frameKey, pose]) => {
+                    const frame = Number(frameKey);
+                    if(!Number.isInteger(frame)) return;
+                    const targetFrame = frame >= insertAt ? frame + insertedCount : frame;
+                    remapped[String(targetFrame)] = cloneStoredPose(pose);
+                    if(frame >= start && frame <= end) {
+                        remapped[String(insertAt + frame - start)] = cloneStoredPose(pose);
+                    }
+                });
+                entry.posesByFrame = remapped;
+            }
+        }
+
+        function remapLockedPosesAfterResample(start, end, targetCount) {
+            const sourceCount = end - start + 1;
+            const delta = targetCount - sourceCount;
+            for(const [, entry] of lockedParts.entries()) {
+                const remapped = {};
+                Object.entries(entry?.posesByFrame || {}).forEach(([frameKey, pose]) => {
+                    const frame = Number(frameKey);
+                    if(!Number.isInteger(frame)) return;
+                    if(frame < start) {
+                        remapped[String(frame)] = cloneStoredPose(pose);
+                    } else if(frame > end) {
+                        remapped[String(frame + delta)] = cloneStoredPose(pose);
+                    } else {
+                        remapped[String(mapFrameIntoResampledRange(frame, start, end, targetCount))] = cloneStoredPose(pose);
+                    }
+                });
+                entry.posesByFrame = remapped;
+            }
+        }
+
+        function frameAfterDelete(start, end) {
+            const removedCount = end - start + 1;
+            if(currentFrame < start) return currentFrame;
+            if(currentFrame > end) return currentFrame - removedCount;
+            return Math.min(start, motionData.num_frames - removedCount - 1);
+        }
+
+        function frameAfterResample(start, end, targetCount) {
+            const sourceCount = end - start + 1;
+            const delta = targetCount - sourceCount;
+            if(currentFrame < start) return currentFrame;
+            if(currentFrame > end) return currentFrame + delta;
+            return mapFrameIntoResampledRange(currentFrame, start, end, targetCount);
+        }
+
+        function updateFrameEditStatus(message) {
+            const status = document.getElementById('statusMsg');
+            status.innerText = `${status.dataset.baseStatus || 'Motion loaded'} | ${message}`;
+        }
+
+        function deleteSelectedFrameRange() {
+            const range = parseFrameEditRange();
+            if(!range) return;
+            if(range.count >= motionData.num_frames) {
+                alert('Cannot delete all frames; at least one frame must remain');
+                return;
+            }
+            pushUndoState();
+            const nextFrame = frameAfterDelete(range.start, range.end);
+            motionData.joint_pos = deleteFrameRows(motionData.joint_pos, range.start, range.end);
+            motionData.base_pos_w = deleteFrameRows(motionData.base_pos_w, range.start, range.end);
+            motionData.base_quat_w = deleteFrameRows(motionData.base_quat_w, range.start, range.end);
+            motionData.num_frames -= range.count;
+            recordFrameOperation({ type: 'delete', start: range.start, end: range.end });
+            remapKeyframesAfterDelete(range.start, range.end);
+            remapLockedPosesAfterDelete(range.start, range.end);
+            currentFrame = nextFrame;
+            syncMotionTimelineBounds();
+            update3DRobot(currentFrame);
+            drawCurve();
+            updateFrameEditStatus(`deleted frames ${range.start}-${range.end}`);
+        }
+
+        function copySelectedFrameRange() {
+            const range = parseFrameEditRange();
+            if(!range) return;
+            pushUndoState();
+            const insertAt = range.end + 1;
+            const jointSegment = cloneFrameRows(motionData.joint_pos, range.start, range.end);
+            const basePosSegment = cloneFrameRows(motionData.base_pos_w, range.start, range.end);
+            const baseQuatSegment = cloneFrameRows(motionData.base_quat_w, range.start, range.end);
+            motionData.joint_pos = insertFrameRows(motionData.joint_pos, insertAt, jointSegment);
+            motionData.base_pos_w = insertFrameRows(motionData.base_pos_w, insertAt, basePosSegment);
+            motionData.base_quat_w = insertFrameRows(motionData.base_quat_w, insertAt, baseQuatSegment);
+            motionData.num_frames += range.count;
+            recordFrameOperation({
+                type: 'copy_insert',
+                start: range.start,
+                end: range.end,
+                insert_at: insertAt,
+            });
+            remapKeyframesAfterCopyInsert(range.start, range.end, insertAt);
+            remapLockedPosesAfterCopyInsert(range.start, range.end, insertAt);
+            currentFrame = insertAt;
+            syncMotionTimelineBounds();
+            update3DRobot(currentFrame);
+            drawCurve();
+            updateFrameEditStatus(`copied frames ${range.start}-${range.end} to ${insertAt}-${insertAt + range.count - 1}`);
+        }
+
+        function interpolateNumericRows(rows, start, end, targetCount) {
+            const sourceCount = end - start + 1;
+            const segment = [];
+            for(let i = 0; i < targetCount; i++) {
+                const sourcePosition = sourceCount === 1 ? 0 : i * (sourceCount - 1) / (targetCount - 1);
+                const lowOffset = Math.floor(sourcePosition);
+                const highOffset = Math.min(sourceCount - 1, Math.ceil(sourcePosition));
+                const t = sourcePosition - lowOffset;
+                const low = rows[start + lowOffset];
+                const high = rows[start + highOffset];
+                segment.push(low.map((value, index) => value + (high[index] - value) * t));
+            }
+            return segment;
+        }
+
+        function interpolateQuatRows(rows, start, end, targetCount) {
+            const sourceCount = end - start + 1;
+            const segment = [];
+            for(let i = 0; i < targetCount; i++) {
+                const sourcePosition = sourceCount === 1 ? 0 : i * (sourceCount - 1) / (targetCount - 1);
+                const lowOffset = Math.floor(sourcePosition);
+                const highOffset = Math.min(sourceCount - 1, Math.ceil(sourcePosition));
+                const t = sourcePosition - lowOffset;
+                const lowQuat = baseQuatFromRaw(rows[start + lowOffset]);
+                const highQuat = baseQuatFromRaw(rows[start + highOffset]);
+                const quat = new THREE.Quaternion().slerpQuaternions(lowQuat, highQuat, t).normalize();
+                segment.push(rawFromBaseQuat(quat));
+            }
+            return segment;
+        }
+
+        function resampleSelectedFrameRange() {
+            const range = parseFrameEditRange();
+            if(!range) return;
+            if(range.count < 2) {
+                alert('Resample range must contain at least two frames');
+                return;
+            }
+            const targetCount = parseTargetFrameCount();
+            if(targetCount === null) return;
+            pushUndoState();
+            const nextFrame = frameAfterResample(range.start, range.end, targetCount);
+            const jointSegment = interpolateNumericRows(motionData.joint_pos, range.start, range.end, targetCount);
+            const basePosSegment = interpolateNumericRows(motionData.base_pos_w, range.start, range.end, targetCount);
+            const baseQuatSegment = interpolateQuatRows(motionData.base_quat_w, range.start, range.end, targetCount);
+            motionData.joint_pos = replaceFrameRows(motionData.joint_pos, range.start, range.end, jointSegment);
+            motionData.base_pos_w = replaceFrameRows(motionData.base_pos_w, range.start, range.end, basePosSegment);
+            motionData.base_quat_w = replaceFrameRows(motionData.base_quat_w, range.start, range.end, baseQuatSegment);
+            motionData.num_frames += targetCount - range.count;
+            recordFrameOperation({
+                type: 'resample',
+                start: range.start,
+                end: range.end,
+                target_count: targetCount,
+            });
+            remapKeyframesAfterResample(range.start, range.end, targetCount);
+            remapLockedPosesAfterResample(range.start, range.end, targetCount);
+            currentFrame = nextFrame;
+            syncMotionTimelineBounds();
+            update3DRobot(currentFrame);
+            drawCurve();
+            updateFrameEditStatus(`resampled frames ${range.start}-${range.end} to ${targetCount} frames`);
+        }
+
         function findAdjacentKeyframes(frame = currentFrame, type = activeType, index = activeIndex) {
             const keys = sortKeyframes(type, index);
             let prev = null;
@@ -2439,6 +2794,8 @@
                 if(data.error) throw new Error(data.error);
                 
                 motionData = data;
+                motionData.frame_ops = [];
+                currentFrame = 0;
                 undoStack.length = 0;
                 Object.keys(keyframesByChannel).forEach(key => delete keyframesByChannel[key]);
                 lockedParts.clear();
@@ -2465,6 +2822,7 @@
                 slider.max = data.num_frames - 1;
                 slider.value = 0;
                 fixHeightRangeDirection = 1;
+                syncMotionTimelineBounds();
                 const fixHeightEndInput = document.getElementById('fixHeightEndFrameInput');
                 if(fixHeightEndInput) {
                     fixHeightEndInput.min = '0';
@@ -2604,6 +2962,9 @@
         document.getElementById('alignAfterKeyBtn').addEventListener('click', () => alignAfterCurrentKeyframe());
         document.getElementById('mirrorRangeBtn').addEventListener('click', () => mirrorSelectedJointsAcrossRange());
         document.getElementById('deleteAllKeysBtn').addEventListener('click', () => deleteAllKeyframes());
+        document.getElementById('deleteFramesBtn').addEventListener('click', () => deleteSelectedFrameRange());
+        document.getElementById('copyFramesBtn').addEventListener('click', () => copySelectedFrameRange());
+        document.getElementById('resampleFramesBtn').addEventListener('click', () => resampleSelectedFrameRange());
         document.getElementById('selectAllBtn')?.addEventListener('click', () => selectAllChannels());
         document.getElementById('clearSelectionBtn')?.addEventListener('click', () => clearChannelSelection());
         document.getElementById('lockPartBtn').addEventListener('click', (event) => handleLockPartAction('click', event));
@@ -2654,6 +3015,7 @@
 
         function update3DRobot(f, { enforceLocks = true } = {}) {
             if(!robot || !motionData) return;
+            f = THREE.MathUtils.clamp(Math.trunc(f || 0), 0, motionData.num_frames - 1);
             currentFrame = f;
             document.getElementById('frameDisplay').innerText = f;
             slider.value = f;

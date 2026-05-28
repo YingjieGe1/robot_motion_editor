@@ -343,6 +343,82 @@ def _restore_scalar_or_array(value, original_value):
     return copy.deepcopy(value)
 
 
+def _frame_op_index(operation, key):
+    value = operation.get(key)
+    if isinstance(value, bool):
+        raise ValueError(f"Invalid frame operation index '{key}'")
+    if isinstance(value, float) and not value.is_integer():
+        raise ValueError(f"Invalid frame operation index '{key}'")
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid frame operation index '{key}'") from exc
+
+
+def _resample_array_range(values, start, end, target_count):
+    source = values[start:end + 1]
+    source_count = source.shape[0]
+    if source_count < 2 or target_count < 2:
+        raise ValueError('Resample operations require at least two source and target frames')
+
+    positions = np.linspace(0, source_count - 1, target_count)
+    if np.issubdtype(source.dtype, np.number) and not np.issubdtype(source.dtype, np.bool_):
+        low = np.floor(positions).astype(np.int64)
+        high = np.ceil(positions).astype(np.int64)
+        alpha_shape = (target_count,) + (1,) * (source.ndim - 1)
+        alpha = (positions - low).reshape(alpha_shape)
+        return source[low] * (1.0 - alpha) + source[high] * alpha
+
+    nearest = np.rint(positions).astype(np.int64)
+    return np.array(source[nearest], copy=True)
+
+
+def _apply_frame_ops_to_array(values, frame_ops):
+    result = np.asarray(values)
+    for operation in frame_ops:
+        op_type = operation.get('type')
+        start = _frame_op_index(operation, 'start')
+        end = _frame_op_index(operation, 'end')
+        if start < 0 or end < start or end >= result.shape[0]:
+            raise ValueError(f"Invalid frame operation range {start}-{end}")
+
+        if op_type == 'delete':
+            result = np.concatenate([result[:start], result[end + 1:]], axis=0)
+        elif op_type == 'copy_insert':
+            insert_at = _frame_op_index(operation, 'insert_at')
+            if insert_at < 0 or insert_at > result.shape[0]:
+                raise ValueError(f"Invalid frame insertion index {insert_at}")
+            segment = np.array(result[start:end + 1], copy=True)
+            result = np.concatenate([result[:insert_at], segment, result[insert_at:]], axis=0)
+        elif op_type == 'resample':
+            target_count = _frame_op_index(operation, 'target_count')
+            segment = _resample_array_range(result, start, end, target_count)
+            result = np.concatenate([result[:start], segment, result[end + 1:]], axis=0)
+        else:
+            raise ValueError(f"Unknown frame operation type: {op_type}")
+    return result
+
+
+def _apply_frame_ops_to_extra_arrays(original_data, session, edited_data, handled_keys):
+    frame_ops = edited_data.get('frame_ops') or []
+    if not frame_ops:
+        return
+
+    original_num_frames = session.get('original_num_frames')
+    if not original_num_frames:
+        return
+
+    for key, value in list(original_data.items()):
+        if key in handled_keys or not isinstance(value, np.ndarray):
+            continue
+        if value.ndim < 1 or value.shape[0] != original_num_frames:
+            continue
+        original_data[key] = _convert_to_original_dtype(
+            _apply_frame_ops_to_array(value, frame_ops),
+            value,
+        )
+
+
 def _restore_original_archive(session, edited_data):
     if session.get('format') == 'csv':
         joint_pos = np.asarray(edited_data['joint_pos'], dtype=np.float64)
@@ -370,6 +446,12 @@ def _restore_original_archive(session, edited_data):
             original_data['fps'] = _restore_scalar_or_array(edited_data['framerate'], original_data['fps'])
         if 'joint_names' in original_data and 'joint_names' in edited_data:
             original_data['joint_names'] = np.asarray(edited_data['joint_names'], dtype=original_data['joint_names'].dtype)
+        _apply_frame_ops_to_extra_arrays(
+            original_data,
+            session,
+            edited_data,
+            handled_keys={'qpos', 'joint_names'},
+        )
         return original_data
 
     if 'joint_pos' in original_data:
@@ -396,6 +478,22 @@ def _restore_original_archive(session, edited_data):
 
     if 'joint_names' in original_data and 'joint_names' in edited_data:
         original_data['joint_names'] = np.asarray(edited_data['joint_names'], dtype=original_data['joint_names'].dtype)
+
+    _apply_frame_ops_to_extra_arrays(
+        original_data,
+        session,
+        edited_data,
+        handled_keys={
+            'joint_pos',
+            'dof_pos',
+            'base_pos_w',
+            'root_pos',
+            'base_quat_w',
+            'root_rot',
+            'qpos',
+            'joint_names',
+        },
+    )
 
     return original_data
 
@@ -492,6 +590,7 @@ def upload_motion():
             'format': upload_format,
             'archive_layout': archive_layout,
             'csv_quat_order': archive_data.get('quat_order') if upload_format == 'csv' else None,
+            'original_num_frames': int(len(joint_pos)),
         }
         
         response_data = {
@@ -507,6 +606,7 @@ def upload_motion():
             'source_format': upload_format,
             'joint_mapping_note': joint_mapping_note,
             'csv_quat_order': archive_data.get('quat_order') if upload_format == 'csv' else None,
+            'frame_ops': [],
         }
         
         return jsonify(response_data)

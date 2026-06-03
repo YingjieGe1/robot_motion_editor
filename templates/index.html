@@ -215,6 +215,7 @@
             <button id="rotateRobotBtn" style="flex:1;">Rotate Robot</button>
         </div>
         <div style="display:flex; gap:6px; margin-top:6px;">
+            <button id="extendMoveRangeBtn" style="flex:1;">Extend Move Range</button>
             <button id="extendRotationRangeBtn" style="flex:1;">Extend Rot Range</button>
         </div>
         <div style="font-weight:bold; margin-top:6px;">Channels</div>
@@ -233,6 +234,11 @@
         </div>
         <div id="timelineWrapper">
             <span style="font-size:12px; font-weight:bold;">Play/Scrub:</span>
+            <button id="playPauseBtn" style="width:auto; padding:4px 10px;">Play</button>
+            <label style="font-size:12px; display:flex; align-items:center; gap:4px;">
+                FPS
+                <input type="number" id="playbackFpsInput" min="1" step="1" value="30" style="width:64px; padding:4px;">
+            </label>
             <input type="range" id="timelineSlider" min="0" max="100" value="0">
         </div>
         <canvas id="nativeCurveCanvas"></canvas>
@@ -489,6 +495,7 @@
 
         function undoLastEdit() {
             if(!undoStack.length) return;
+            stopMotionPlayback();
             restoreEditorState(undoStack.pop());
         }
 
@@ -664,8 +671,12 @@
         let constraintWarning = '';
         let isTransformDragging = false;
         let isCtrlDraggingPart = false;
+        let isPlayingMotion = false;
+        let playbackLastTimestamp = null;
+        let playbackAccumulatorMs = 0;
         let activeTransformMode = 'translate';
         let rootTransformDragStart = null;
+        let rootMoveTransformStart = null;
         let isSavingMotion = false;
         let fixHeightRangeDirection = 1;
         const lockedPartHelperGroup = new THREE.Group();
@@ -1118,6 +1129,16 @@
             syncTransformTargetToPart(rootPartName);
             refreshPartSelectionUI();
             drawCurve();
+            if(activeTransformMode === 'translate') {
+                const pose = getRootMotionPose(currentFrame);
+                rootMoveTransformStart = pose ? {
+                    frame: currentFrame,
+                    partName: rootPartName,
+                    position: pose.position.toArray(),
+                } : null;
+            } else {
+                rootMoveTransformStart = null;
+            }
             const meta = endEffectors.get(rootPartName);
             document.getElementById('partStatusMsg').innerText = `${meta?.label || rootPartName} | ${activeTransformMode === 'rotate' ? 'rotate robot' : 'move robot'}`;
         }
@@ -1880,6 +1901,73 @@
             status.innerText = `${status.dataset.baseStatus || 'Motion loaded'} | ${message}`;
         }
 
+        function getPlaybackFps() {
+            const input = document.getElementById('playbackFpsInput');
+            const fps = Number(input?.value);
+            if(!Number.isFinite(fps) || fps <= 0) return 30;
+            return Math.max(1, fps);
+        }
+
+        function refreshPlaybackButton() {
+            const button = document.getElementById('playPauseBtn');
+            if(button) button.innerText = isPlayingMotion ? 'Pause' : 'Play';
+        }
+
+        function stopMotionPlayback() {
+            isPlayingMotion = false;
+            playbackLastTimestamp = null;
+            playbackAccumulatorMs = 0;
+            refreshPlaybackButton();
+        }
+
+        function startMotionPlayback() {
+            if(!motionData) return alert('Load motion first');
+            if(currentFrame >= motionData.num_frames - 1) update3DRobot(0);
+            isPlayingMotion = true;
+            playbackLastTimestamp = null;
+            playbackAccumulatorMs = 0;
+            refreshPlaybackButton();
+        }
+
+        function toggleMotionPlayback() {
+            if(isPlayingMotion) stopMotionPlayback();
+            else startMotionPlayback();
+        }
+
+        function advanceMotionPlayback(timestamp) {
+            if(!isPlayingMotion || !motionData) return;
+            if(playbackLastTimestamp === null) {
+                playbackLastTimestamp = timestamp;
+                return;
+            }
+            const frameDurationMs = 1000 / getPlaybackFps();
+            playbackAccumulatorMs += timestamp - playbackLastTimestamp;
+            playbackLastTimestamp = timestamp;
+
+            let nextFrame = currentFrame;
+            while(playbackAccumulatorMs >= frameDurationMs && nextFrame < motionData.num_frames - 1) {
+                nextFrame += 1;
+                playbackAccumulatorMs -= frameDurationMs;
+            }
+
+            if(nextFrame !== currentFrame) {
+                update3DRobot(nextFrame);
+                drawCurve();
+            }
+            if(nextFrame >= motionData.num_frames - 1) {
+                stopMotionPlayback();
+            }
+        }
+
+        function stepCurrentFrame(delta) {
+            if(!motionData) return;
+            stopMotionPlayback();
+            const lastFrame = motionData.num_frames - 1;
+            const nextFrame = THREE.MathUtils.clamp(currentFrame + delta, 0, lastFrame);
+            update3DRobot(nextFrame);
+            drawCurve();
+        }
+
         function deleteSelectedFrameRange() {
             const range = parseFrameEditRange();
             if(!range) return;
@@ -1887,6 +1975,7 @@
                 alert('Cannot delete all frames; at least one frame must remain');
                 return;
             }
+            stopMotionPlayback();
             pushUndoState();
             const nextFrame = frameAfterDelete(range.start, range.end);
             motionData.joint_pos = deleteFrameRows(motionData.joint_pos, range.start, range.end);
@@ -1906,6 +1995,7 @@
         function copySelectedFrameRange() {
             const range = parseFrameEditRange();
             if(!range) return;
+            stopMotionPlayback();
             pushUndoState();
             const insertAt = range.end + 1;
             const jointSegment = cloneFrameRows(motionData.joint_pos, range.start, range.end);
@@ -1970,6 +2060,7 @@
             }
             const targetCount = parseTargetFrameCount();
             if(targetCount === null) return;
+            stopMotionPlayback();
             pushUndoState();
             const nextFrame = frameAfterResample(range.start, range.end, targetCount);
             const jointSegment = interpolateNumericRows(motionData.joint_pos, range.start, range.end, targetCount);
@@ -2329,6 +2420,14 @@
             return getFixHeightTargetFrame(1);
         }
 
+        function readFixHeightInputFrame() {
+            const input = document.getElementById('fixHeightEndFrameInput');
+            const rawValue = input?.value;
+            if(rawValue === '' || rawValue === null || rawValue === undefined) return null;
+            const frame = Math.trunc(Number(rawValue));
+            return Number.isFinite(frame) ? frame : null;
+        }
+
         function setFixHeightRangeDirection(direction) {
             fixHeightRangeDirection = direction < 0 ? -1 : 1;
             syncFixHeightEndFrameInput({ correctDirection: true });
@@ -2421,6 +2520,62 @@
                 position: pose.position.toArray(),
                 quaternion: rawFromBaseQuat(pose.quaternion),
             } : null;
+        }
+
+        function extendCurrentRobotMoveToFollowingFrameRange() {
+            if(!robot || !motionData) return alert('Load robot and motion first');
+            if(currentFrame >= motionData.num_frames - 1) return alert('Current frame has no following frames');
+            const sourceFrame = currentFrame;
+            if(!rootMoveTransformStart?.position) return alert('Click Move Robot on the current frame, move the robot, then extend the move range.');
+            if(rootMoveTransformStart.frame !== sourceFrame) return alert(`Return to frame ${rootMoveTransformStart.frame} before extending the move range.`);
+            const targetFrame = readFixHeightInputFrame();
+            if(!Number.isFinite(targetFrame)) return alert('Enter a valid target frame');
+            if(targetFrame < 0) return alert('Target frame must be 0 or later');
+            if(targetFrame >= motionData.num_frames) return alert(`Target frame must be ${motionData.num_frames - 1} or earlier`);
+            if(targetFrame <= sourceFrame) return alert('Target frame must be after the current frame');
+
+            const sourcePose = getRootMotionPose(sourceFrame);
+            if(!sourcePose) return alert('Could not read current root pose');
+
+            const startPose = {
+                position: new THREE.Vector3().fromArray(rootMoveTransformStart.position),
+            };
+
+            const moveDelta = sourcePose.position.clone().sub(startPose.position);
+            if(!Number.isFinite(moveDelta.x) || !Number.isFinite(moveDelta.y) || !Number.isFinite(moveDelta.z) || moveDelta.lengthSq() <= 1e-12) {
+                return alert('Click Move Robot on the current frame, move the robot, then extend the move range.');
+            }
+
+            const adjustedFrames = [];
+            pushUndoState();
+            for(let frame = sourceFrame + 1; frame <= targetFrame; frame++) {
+                if(!motionData.base_pos_w?.[frame]) continue;
+                motionData.base_pos_w[frame][0] += moveDelta.x;
+                motionData.base_pos_w[frame][1] += moveDelta.y;
+                motionData.base_pos_w[frame][2] += moveDelta.z;
+                for(let axis = 0; axis < 3; axis++) getChannelKeyframes('pos', axis).add(frame);
+                captureLockedPosesForFrame(frame);
+                adjustedFrames.push(frame);
+            }
+
+            if(!adjustedFrames.length) {
+                undoStack.pop();
+                update3DRobot(sourceFrame);
+                return alert('No frames were adjusted');
+            }
+            for(let axis = 0; axis < 3; axis++) getChannelKeyframes('pos', axis).add(sourceFrame);
+
+            update3DRobot(sourceFrame);
+            drawCurve();
+            rootMoveTransformStart = null;
+            const deltaText = [moveDelta.x, moveDelta.y, moveDelta.z]
+                .map((value) => value.toFixed(3))
+                .join(', ');
+            const baseStatus = document.getElementById('statusMsg').dataset.baseStatus || 'Motion loaded';
+            document.getElementById('partStatusMsg').innerText =
+                `Robot move extended on frames ${sourceFrame + 1}-${targetFrame} (${deltaText})`;
+            document.getElementById('statusMsg').innerText =
+                `${baseStatus} | extended robot move ${sourceFrame}->${targetFrame}`;
         }
 
         function extendCurrentRobotRotationToFrameRange() {
@@ -2628,33 +2783,17 @@
         const keyStates = { up: false, down: false };
 
         window.addEventListener('keydown', (e) => {
+            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+            stepCurrentFrame(e.key === 'ArrowLeft' ? -1 : 1);
+            e.preventDefault();
+            e.stopPropagation();
+        }, true);
+
+        window.addEventListener('keydown', (e) => {
             if(!motionData) return;
             const jointOnlySelection = selectionIsJointOnly();
 
-            // 1. LEFT / RIGHT (Single Step)
-            // "!e.repeat" ensures holding the key doesn't trigger rapid fire.
-            if (e.key === 'ArrowLeft') {
-                if(!jointOnlySelection) return;
-                if(!e.repeat) {
-                    let f = currentFrame - 1;
-                    if (f < 0) f = 0;
-                    update3DRobot(f);
-                    drawCurve();
-                }
-                e.preventDefault();
-            }
-            if (e.key === 'ArrowRight') {
-                if(!jointOnlySelection) return;
-                if(!e.repeat) {
-                    let f = currentFrame + 1;
-                    if (f >= motionData.num_frames) f = motionData.num_frames - 1;
-                    update3DRobot(f);
-                    drawCurve();
-                }
-                e.preventDefault();
-            }
-
-            // 2. UP / DOWN (State tracking for Continuous Loop)
+            // UP / DOWN (State tracking for Continuous Loop)
             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.repeat) {
                 undoLastEdit();
                 e.preventDefault();
@@ -2715,6 +2854,7 @@
             requestAnimationFrame(animate);
             controls.update();
             updateSmoothOrbitZoom();
+            advanceMotionPlayback(performance.now());
             renderer.render(scene, camera);
 
             // CONTINUOUS EDITING (Up/Down Holding)
@@ -2751,6 +2891,7 @@
         // =========================================================
         const slider = document.getElementById('timelineSlider');
         slider.addEventListener('input', (e) => {
+            stopMotionPlayback();
             update3DRobot(parseInt(e.target.value));
             drawCurve();
         });
@@ -2766,6 +2907,8 @@
                 lockedParts.clear();
                 explicitlyUnlockedParts.clear();
                 selectedPartName = null;
+                rootTransformDragStart = null;
+                rootMoveTransformStart = null;
                 transformControls.detach();
                 transformControls.visible = false;
                 rebuildLinkMetadata();
@@ -2796,6 +2939,7 @@
                 motionData = data;
                 motionData.frame_ops = [];
                 currentFrame = 0;
+                stopMotionPlayback();
                 undoStack.length = 0;
                 Object.keys(keyframesByChannel).forEach(key => delete keyframesByChannel[key]);
                 lockedParts.clear();
@@ -2965,6 +3109,13 @@
         document.getElementById('deleteFramesBtn').addEventListener('click', () => deleteSelectedFrameRange());
         document.getElementById('copyFramesBtn').addEventListener('click', () => copySelectedFrameRange());
         document.getElementById('resampleFramesBtn').addEventListener('click', () => resampleSelectedFrameRange());
+        document.getElementById('playPauseBtn').addEventListener('click', () => toggleMotionPlayback());
+        document.getElementById('playbackFpsInput').addEventListener('change', (event) => {
+            const fps = Math.max(1, Math.round(Number(event.target.value) || 30));
+            event.target.value = String(fps);
+            playbackLastTimestamp = null;
+            playbackAccumulatorMs = 0;
+        });
         document.getElementById('selectAllBtn')?.addEventListener('click', () => selectAllChannels());
         document.getElementById('clearSelectionBtn')?.addEventListener('click', () => clearChannelSelection());
         document.getElementById('lockPartBtn').addEventListener('click', (event) => handleLockPartAction('click', event));
@@ -3003,6 +3154,12 @@
             setFixHeightRangeDirection(1);
             extendCurrentRobotRotationToFrameRange();
         });
+        document.getElementById('extendMoveRangeBtn').addEventListener('click', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            fixHeightRangeDirection = 1;
+            extendCurrentRobotMoveToFollowingFrameRange();
+        });
         document.getElementById('moveRobotBtn').addEventListener('click', () => activateWholeRobotTransform('translate'));
         document.getElementById('rotateRobotBtn').addEventListener('click', () => activateWholeRobotTransform('rotate'));
         document.getElementById('keyframesOnlyToggle').addEventListener('change', (e) => {
@@ -3019,7 +3176,7 @@
             currentFrame = f;
             document.getElementById('frameDisplay').innerText = f;
             slider.value = f;
-            syncFixHeightEndFrameInput();
+            syncFixHeightEndFrameInput({ correctDirection: false });
             applyMotionFrameToRobot(f);
             if(enforceLocks && lockedParts.size && !isTransformDragging && !isCtrlDraggingPart) {
                 solveConstraintsForFrame(f);
